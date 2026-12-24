@@ -1,0 +1,339 @@
+export type Role = "viewer" | "member" | "admin";
+export type OrgRole = "member" | "admin" | "owner";
+export type PlanId = "free" | "team" | "business";
+
+/** A project's full name, such as "acme/WEB". Two organisations can both have a WEB, so the
+ *  key alone must never be used to load or cache anything. */
+export type ProjectPath = `${string}/${string}`;
+
+export function splitPath(path: ProjectPath) {
+  const [org = "", key = ""] = path.split("/");
+  return { org, key };
+}
+
+export type Kind = "epic" | "feature" | "story" | "bug" | "task";
+export type ItemState = "todo" | "doing" | "review" | "done";
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  /** Address of the profile photo. It changes whenever the photo does. */
+  photo: string | null;
+}
+
+export interface Member extends User {
+  role: Role;
+}
+
+export interface OrgSummary {
+  slug: string;
+  name: string;
+  role: OrgRole;
+  plan: PlanId;
+}
+
+export interface OrgMember extends User {
+  role: OrgRole;
+}
+
+export interface Org extends OrgSummary {
+  created_at: string;
+  members: OrgMember[];
+  project_count: number;
+  storage_bytes: number;
+  /** What every plan allows; null means no limit. */
+  plans: { id: PlanId; people: number | null; projects: number | null; storage: number | null }[];
+  plan_changes: boolean;
+}
+
+export interface Invitation {
+  id: string;
+  email: string;
+  role: OrgRole;
+  invited_by: string;
+  expires_at: string;
+}
+
+export interface InvitationPreview {
+  org_name: string;
+  email: string;
+  invited_by: string;
+}
+
+export interface ProjectSummary {
+  key: string;
+  name: string;
+  description: string;
+  role: Role;
+}
+
+export interface Project extends ProjectSummary {
+  members: Member[];
+}
+
+export interface Sprint {
+  id: string;
+  name: string;
+  goal: string;
+  start: string;
+  end: string;
+}
+
+export interface Item {
+  number: number;
+  type: Kind;
+  title: string;
+  state: ItemState;
+  priority: number;
+  points: number | null;
+  assignee_id: string | null;
+  parent: number | null;
+  sprint_id: string | null;
+  tags: string[];
+  rank: number;
+  rev: number;
+  created_at: string;
+  updated_at: string;
+  attachment_count: number;
+  /** Lists only. */
+  child_count?: number;
+}
+
+export interface ItemDetail extends Item {
+  description: string;
+  parent_item: Pick<Item, "number" | "type" | "title"> | null;
+  /** Whether you hear about comments and moves. */
+  following: boolean;
+}
+
+export interface Comment {
+  id: string;
+  author_id: string;
+  author_name: string;
+  body: string;
+  /** Ids of the people named in it. */
+  mentions: string[];
+  created_at: string;
+}
+
+export interface Attachment {
+  id: string;
+  name: string;
+  size: number;
+  is_image: boolean;
+  uploaded_by: string;
+  created_at: string;
+}
+
+export interface Notification {
+  id: string;
+  path: ProjectPath;
+  number: number;
+  title: string;
+  reason: "assigned" | "mentioned" | "commented" | "moved";
+  /** The comment, or the state an item moved to. */
+  detail: string | null;
+  actor_name: string;
+  actor_photo: string | null;
+  read: boolean;
+  created_at: string;
+}
+
+/** How much a sprint's totals changed on one day. */
+export interface DayChange {
+  day: string;
+  items: number;
+  points: number;
+  done_items: number;
+  done_points: number;
+}
+
+export interface Activity {
+  id: string;
+  actor_name: string;
+  at: string;
+  changes: { field: string; from: string | null; to: string | null }[];
+}
+
+export interface Page<T> {
+  items: T[];
+  /** Fetches the page that follows; null on the last one. */
+  next: string | null;
+}
+
+/** The totals cover all pages and come with the first one only. */
+export interface ItemPage extends Page<Item> {
+  total?: number;
+  points?: number;
+}
+
+export interface NotificationPage extends Page<Notification> {
+  /** All unread ones, not only this page's. Comes with the first page only. */
+  unread?: number;
+}
+
+export interface SprintProgress {
+  sprint_id: string;
+  total: number;
+  done: number;
+}
+
+export type ItemFields = Pick<
+  ItemDetail,
+  | "type" | "title" | "description" | "state" | "priority"
+  | "points" | "assignee_id" | "parent" | "sprint_id" | "tags"
+>;
+
+export interface Filters {
+  q?: string;
+  type?: string;
+  assignee?: string;
+  sprint?: string;
+  state?: ItemState;
+  /** An item number, or "none" for the top level. */
+  parent?: string;
+}
+
+/** Where to put an item. With neither neighbour it goes last. */
+export interface Beside {
+  before?: number;
+  after?: number;
+}
+
+export class ApiError extends Error {
+  constructor(public status: number, message: string, public code: string | null = null) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const file = body instanceof Blob;
+  let response: Response;
+  try {
+    response = await fetch(`/api${path}`, {
+      method,
+      headers: body === undefined || file ? undefined : { "Content-Type": "application/json" },
+      body: body === undefined || file ? body : JSON.stringify(body),
+      signal,
+    });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new ApiError(0, "Can't reach the server. Check that it is running.");
+  }
+  if (response.status === 204) return undefined as T;
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    throw new ApiError(response.status, data?.error ?? `The server replied with ${response.status}.`, data?.code ?? null);
+  }
+  return data as T;
+}
+
+function query(values: object) {
+  const params = new URLSearchParams();
+  for (const [name, value] of Object.entries(values)) if (value) params.set(name, String(value));
+  return params.size ? `?${params}` : "";
+}
+
+const orgAt = (slug: string) => `/orgs/${encodeURIComponent(slug)}`;
+
+function projectAt(path: ProjectPath) {
+  const { org, key } = splitPath(path);
+  return `${orgAt(org)}/projects/${encodeURIComponent(key)}`;
+}
+
+export const api = {
+  me: () => request<User>("GET", "/me"),
+  signUp: (body: { name: string; email: string; password: string }) =>
+    request<User>("POST", "/auth/signup", body),
+  signIn: (body: { email: string; password: string }) => request<User>("POST", "/auth/login", body),
+  signOut: () => request<void>("POST", "/auth/logout"),
+  rename: (name: string) => request<User>("PATCH", "/me", { name }),
+  changePassword: (body: { current: string; new: string }) => request<void>("POST", "/me/password", body),
+  uploadPhoto: (photo: Blob) => request<User>("PUT", "/me/photo", photo),
+  removePhoto: () => request<User>("DELETE", "/me/photo"),
+
+  orgs: () => request<OrgSummary[]>("GET", "/orgs"),
+  createOrg: (body: { name: string; slug: string }) => request<Org>("POST", "/orgs", body),
+  org: (slug: string) => request<Org>("GET", orgAt(slug)),
+  renameOrg: (slug: string, name: string) => request<Org>("PATCH", orgAt(slug), { name }),
+  deleteOrg: (slug: string) => request<void>("DELETE", orgAt(slug)),
+  changePlan: (slug: string, plan: PlanId) => request<Org>("PUT", `${orgAt(slug)}/plan`, { plan }),
+  changeOrgRole: (slug: string, id: string, role: OrgRole) => request<Org>("PATCH", `${orgAt(slug)}/members/${id}`, { role }),
+  removeOrgMember: (slug: string, id: string) => request<void>("DELETE", `${orgAt(slug)}/members/${id}`),
+  invitations: (slug: string) => request<Invitation[]>("GET", `${orgAt(slug)}/invitations`),
+  invite: (slug: string, body: { email: string; role: OrgRole }) =>
+    request<Invitation & { token: string }>("POST", `${orgAt(slug)}/invitations`, body),
+  revokeInvitation: (slug: string, id: string) => request<void>("DELETE", `${orgAt(slug)}/invitations/${id}`),
+  invitation: (token: string) => request<InvitationPreview>("GET", `/invitations/${encodeURIComponent(token)}`),
+  acceptInvitation: (token: string) => request<{ slug: string }>("POST", `/invitations/${encodeURIComponent(token)}/accept`),
+
+  projects: (slug: string) => request<ProjectSummary[]>("GET", `${orgAt(slug)}/projects`),
+  createProject: (slug: string, body: { key: string; name: string; description: string }) =>
+    request<Project>("POST", `${orgAt(slug)}/projects`, body),
+  project: (path: ProjectPath) => request<Project>("GET", projectAt(path)),
+  updateProject: (path: ProjectPath, body: { name: string; description: string }) => request<Project>("PATCH", projectAt(path), body),
+  deleteProject: (path: ProjectPath) => request<void>("DELETE", projectAt(path)),
+  addMember: (path: ProjectPath, body: { user_id: string; role: Role }) =>
+    request<Project>("POST", `${projectAt(path)}/members`, body),
+  changeRole: (path: ProjectPath, id: string, role: Role) =>
+    request<Project>("PATCH", `${projectAt(path)}/members/${id}`, { role }),
+  removeMember: (path: ProjectPath, id: string) =>
+    request<Project>("DELETE", `${projectAt(path)}/members/${id}`),
+
+  sprints: (path: ProjectPath) => request<Sprint[]>("GET", `${projectAt(path)}/sprints`),
+  sprintProgress: (path: ProjectPath) => request<SprintProgress[]>("GET", `${projectAt(path)}/sprints/progress`),
+  createSprint: (path: ProjectPath, body: Omit<Sprint, "id">) =>
+    request<Sprint>("POST", `${projectAt(path)}/sprints`, body),
+  updateSprint: (path: ProjectPath, { id, ...body }: Sprint) =>
+    request<Sprint>("PATCH", `${projectAt(path)}/sprints/${id}`, body),
+  deleteSprint: (path: ProjectPath, id: string) =>
+    request<void>("DELETE", `${projectAt(path)}/sprints/${id}`),
+
+  items: (path: ProjectPath, filters: Filters, after: string | null, signal?: AbortSignal) =>
+    request<ItemPage>("GET", `${projectAt(path)}/items${query({ ...filters, after })}`, undefined, signal),
+  item: (path: ProjectPath, number: number) =>
+    request<ItemDetail>("GET", `${projectAt(path)}/items/${number}`),
+  createItem: (path: ProjectPath, body: Partial<ItemFields> & Pick<ItemFields, "type" | "title">) =>
+    request<Item>("POST", `${projectAt(path)}/items`, body),
+  updateItem: (path: ProjectPath, number: number, body: Partial<ItemFields> & { rev: number }) =>
+    request<ItemDetail>("PATCH", `${projectAt(path)}/items/${number}`, body),
+  moveItem: (path: ProjectPath, number: number, body: { state: ItemState } & Beside) =>
+    request<Item>("POST", `${projectAt(path)}/items/${number}/move`, body),
+  deleteItem: (path: ProjectPath, number: number) =>
+    request<void>("DELETE", `${projectAt(path)}/items/${number}`),
+  comments: (path: ProjectPath, number: number, after: string | null) =>
+    request<Page<Comment>>("GET", `${projectAt(path)}/items/${number}/comments${query({ after })}`),
+  activity: (path: ProjectPath, number: number, after: string | null) =>
+    request<Page<Activity>>("GET", `${projectAt(path)}/items/${number}/activity${query({ after })}`),
+  comment: (path: ProjectPath, number: number, body: { body: string; mentions: string[] }) =>
+    request<Comment>("POST", `${projectAt(path)}/items/${number}/comments`, body),
+  follow: (path: ProjectPath, number: number, following: boolean) =>
+    request<void>(following ? "PUT" : "DELETE", `${projectAt(path)}/items/${number}/follow`),
+  attachments: (path: ProjectPath, number: number) => request<Attachment[]>("GET", `${projectAt(path)}/items/${number}/attachments`),
+  deleteAttachment: (path: ProjectPath, id: string) => request<void>("DELETE", `${projectAt(path)}/attachments/${id}`),
+  burndown: (path: ProjectPath, sprint: string, tz: string) =>
+    request<DayChange[]>("GET", `${projectAt(path)}/sprints/${sprint}/burndown${query({ tz })}`),
+
+  notifications: (after: string | null) => request<NotificationPage>("GET", `/notifications${query({ after })}`),
+  markRead: (ids?: string[]) => request<void>("POST", "/notifications/read", { ids }),
+};
+
+export const attachmentUrl = (path: ProjectPath, id: string) => `/api${projectAt(path)}/attachments/${id}`;
+
+/** Uploads a file. This is the older way of sending requests because `fetch` cannot report
+ *  how far an upload has come. */
+export function uploadFile(path: ProjectPath, number: number, file: File, onProgress: (part: number) => void) {
+  return new Promise<Attachment>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api${projectAt(path)}/items/${number}/attachments${query({ name: file.name })}`);
+    request.responseType = "json";
+    request.upload.onprogress = (event) => onProgress(event.loaded / Math.max(1, event.total));
+    request.onerror = () => reject(new ApiError(0, "The upload was interrupted. Check your connection."));
+    request.onload = () => {
+      if (request.status === 201) resolve(request.response as Attachment);
+      else reject(new ApiError(request.status, request.response?.error ?? `The server replied with ${request.status}.`, request.response?.code));
+    };
+    request.send(file);
+  });
+}

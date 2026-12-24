@@ -1,0 +1,416 @@
+use std::collections::HashMap;
+
+use axum::{Json, extract::State, http::StatusCode};
+use futures_util::TryStreamExt;
+use mongodb::bson::{DateTime, Document, doc, oid::ObjectId, to_bson, to_document};
+use serde::{Deserialize, Serialize};
+
+use super::{Body, Path, iso, object_id, text};
+use crate::{
+    AppState,
+    auth::{CurrentUser, org_for},
+    db::{Db, INVITATIONS, ITEMS, NOTIFICATIONS, ORGS, Op, PROJECTS},
+    error::{ApiError, ApiResult, bad},
+    live,
+    models::{Org, OrgMember, OrgRole, Project, User},
+    plans::{Limits, Plan, megabytes},
+};
+
+const ORGS_PER_USER: u32 = 10;
+const NOT_A_MEMBER: ApiError = ApiError::NotFound("That person is not in this organisation.");
+
+#[derive(Serialize)]
+pub struct OrgSummary {
+    slug: String,
+    name: String,
+    role: OrgRole,
+    plan: Plan,
+}
+
+#[derive(Serialize)]
+pub struct OrgView {
+    #[serde(flatten)]
+    summary: OrgSummary,
+    created_at: String,
+    members: Vec<OrgMemberView>,
+    project_count: i64,
+    storage_bytes: i64,
+    plans: Vec<PlanView>,
+    /// Whether owners can switch plan themselves.
+    plan_changes: bool,
+}
+
+#[derive(Serialize)]
+struct OrgMemberView {
+    id: String,
+    photo: Option<String>,
+    name: String,
+    email: String,
+    role: OrgRole,
+}
+
+#[derive(Serialize)]
+struct PlanView {
+    id: Plan,
+    #[serde(flatten)]
+    limits: Limits,
+}
+
+#[derive(Deserialize)]
+pub struct NewOrg {
+    name: String,
+    slug: String,
+}
+
+#[derive(Deserialize)]
+pub struct OrgPatch {
+    name: String,
+}
+
+#[derive(Deserialize)]
+pub struct RolePatch {
+    role: OrgRole,
+}
+
+#[derive(Deserialize)]
+pub struct PlanPatch {
+    plan: Plan,
+}
+
+fn summary(org: &Org, user: &User) -> OrgSummary {
+    OrgSummary {
+        slug: org.slug.clone(),
+        name: org.name.clone(),
+        role: org.role_of(user.id).unwrap_or(OrgRole::Member),
+        plan: org.plan,
+    }
+}
+
+async fn view(state: &AppState, org: &Org, user: &User) -> ApiResult<Json<OrgView>> {
+    let ids: Vec<ObjectId> = org.members.iter().map(|m| m.user_id).collect();
+    let users: Vec<User> = state
+        .db
+        .users()
+        .find(doc! { "_id": { "$in": ids } })
+        .await?
+        .try_collect()
+        .await?;
+    let roles: HashMap<ObjectId, OrgRole> =
+        org.members.iter().map(|m| (m.user_id, m.role)).collect();
+    let mut members: Vec<OrgMemberView> = users
+        .into_iter()
+        .filter_map(|u| roles.get(&u.id).map(|role| (u, *role)))
+        .map(|(u, role)| OrgMemberView {
+            id: u.id.to_hex(),
+            photo: u.photo_url(),
+            name: u.name,
+            email: u.email,
+            role,
+        })
+        .collect();
+    members.sort_by_key(|m| m.name.to_lowercase());
+    Ok(Json(OrgView {
+        summary: summary(org, user),
+        created_at: iso(org.created_at),
+        members,
+        project_count: org.project_count,
+        storage_bytes: org.storage_bytes,
+        plans: Plan::ALL
+            .map(|id| PlanView {
+                id,
+                limits: id.limits(),
+            })
+            .into(),
+        plan_changes: state.plan_changes,
+    }))
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+) -> ApiResult<Json<Vec<OrgSummary>>> {
+    let orgs: Vec<Org> = state
+        .db
+        .orgs()
+        .find(doc! { "members.user_id": user.id })
+        .sort(doc! { "name": 1 })
+        .await?
+        .try_collect()
+        .await?;
+    Ok(Json(orgs.iter().map(|org| summary(org, &user)).collect()))
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Body(input): Body<NewOrg>,
+) -> ApiResult<(StatusCode, Json<OrgView>)> {
+    let slug = input.slug.trim().to_lowercase();
+    let valid = (2..=40).contains(&slug.len())
+        && slug
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !slug.starts_with('-')
+        && !slug.ends_with('-');
+    if !valid {
+        return Err(bad(
+            "The address must be 2 to 40 lowercase letters, digits or hyphens.",
+        ));
+    }
+    let org = Org {
+        id: ObjectId::new(),
+        slug,
+        name: text(&input.name, "Name", 1, 80)?,
+        plan: Plan::Free,
+        members: vec![OrgMember {
+            user_id: user.id,
+            role: OrgRole::Owner,
+        }],
+        project_count: 0,
+        storage_bytes: 0,
+        created_at: DateTime::now(),
+    };
+    state
+        .limiter
+        .hit(&format!("new organisation {}", user.id), ORGS_PER_USER)?;
+    state
+        .db
+        .orgs()
+        .insert_one(&org)
+        .await
+        .map_err(|e| match e.into() {
+            ApiError::Conflict(_) => {
+                ApiError::Conflict(format!("The address {} is already taken.", org.slug))
+            }
+            other => other,
+        })?;
+    Ok((StatusCode::CREATED, view(&state, &org, &user).await?))
+}
+
+pub async fn show(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(slug): Path<String>,
+) -> ApiResult<Json<OrgView>> {
+    let org = org_for(&state.db, &user, &slug, OrgRole::Member).await?;
+    view(&state, &org, &user).await
+}
+
+pub async fn update(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(slug): Path<String>,
+    Body(input): Body<OrgPatch>,
+) -> ApiResult<Json<OrgView>> {
+    let mut org = org_for(&state.db, &user, &slug, OrgRole::Admin).await?;
+    org.name = text(&input.name, "Name", 1, 80)?;
+    let set = doc! { "$set": { "name": &org.name } };
+    state
+        .db
+        .write_all(&[
+            Op::UpdateOne(ORGS, doc! { "_id": org.id }, set),
+            live::org_changed(org.id),
+        ])
+        .await?;
+    view(&state, &org, &user).await
+}
+
+/// Deletes an organisation. Its projects have to go first, each on purpose.
+pub async fn remove(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(slug): Path<String>,
+) -> ApiResult<StatusCode> {
+    let org = org_for(&state.db, &user, &slug, OrgRole::Owner).await?;
+    if org.project_count > 0 {
+        return Err(bad("Delete the organisation's projects first."));
+    }
+    state
+        .db
+        .write_all(&[
+            Op::DeleteOne(ORGS, doc! { "_id": org.id, "project_count": 0 }),
+            Op::DeleteMany(INVITATIONS, doc! { "org_id": org.id }),
+            live::org_changed(org.id),
+        ])
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn change_role(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((slug, member)): Path<(String, String)>,
+    Body(input): Body<RolePatch>,
+) -> ApiResult<Json<OrgView>> {
+    let mut org = org_for(&state.db, &user, &slug, OrgRole::Admin).await?;
+    let member = object_id(&member, "Member")?;
+    let current = org.role_of(member).ok_or(NOT_A_MEMBER)?;
+    if (current == OrgRole::Owner || input.role == OrgRole::Owner)
+        && org.role_of(user.id) != Some(OrgRole::Owner)
+    {
+        return Err(ApiError::Forbidden(
+            "Only an owner can add or change owners.",
+        ));
+    }
+    let old = org.members.clone();
+    for m in org.members.iter_mut().filter(|m| m.user_id == member) {
+        m.role = input.role;
+    }
+    let (filter, update) = replace_members(&org, &old)?;
+    let ops = [
+        Op::UpdateOne(ORGS, filter, update),
+        live::org_changed(org.id),
+    ];
+    state.db.write_all(&ops).await?;
+    view(&state, &org, &user).await
+}
+
+/// Removes someone, or lets them leave. They lose every project in the organisation, and
+/// items assigned to them there become unassigned.
+pub async fn remove_member(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((slug, member)): Path<(String, String)>,
+) -> ApiResult<StatusCode> {
+    let member = object_id(&member, "Member")?;
+    let leaving = member == user.id;
+    let needed = if leaving {
+        OrgRole::Member
+    } else {
+        OrgRole::Admin
+    };
+    let db = &state.db;
+    let mut org = org_for(db, &user, &slug, needed).await?;
+    let role = org.role_of(member).ok_or(NOT_A_MEMBER)?;
+    if role == OrgRole::Owner && org.role_of(user.id) != Some(OrgRole::Owner) {
+        return Err(ApiError::Forbidden("Only an owner can remove an owner."));
+    }
+    let old = org.members.clone();
+    org.members.retain(|m| m.user_id != member);
+    let (filter, update) = replace_members(&org, &old)?;
+
+    let theirs = doc! { "org_id": org.id, "members.user_id": member };
+    let projects: Vec<Project> = db
+        .projects()
+        .find(theirs.clone())
+        .await?
+        .try_collect()
+        .await?;
+    let ids: Vec<ObjectId> = projects.iter().map(|p| p.id).collect();
+    db.write_all(&[
+        Op::UpdateOne(ORGS, filter, update),
+        Op::DeleteMany(NOTIFICATIONS, doc! { "org_id": org.id, "user_id": member }),
+        live::org_changed(org.id),
+        Op::UpdateMany(
+            PROJECTS,
+            theirs,
+            doc! { "$pull": { "members": { "user_id": member } } },
+        ),
+        Op::UpdateMany(
+            ITEMS,
+            doc! { "project_id": { "$in": ids }, "assignee_id": member },
+            doc! { "$set": { "assignee_id": null }, "$inc": { "rev": 1_i64 } },
+        ),
+    ])
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Saves the member list only if nobody else changed it since it was read. Without that,
+/// two owners could demote each other at once and leave the organisation with none.
+fn replace_members(org: &Org, old: &[OrgMember]) -> ApiResult<(Document, Document)> {
+    if !org.members.iter().any(|m| m.role == OrgRole::Owner) {
+        return Err(bad(
+            "An organisation needs at least one owner. Make someone else owner first.",
+        ));
+    }
+    Ok((
+        doc! { "_id": org.id, "members": to_bson(old)? },
+        doc! { "$set": { "members": to_bson(&org.members)? } },
+    ))
+}
+
+/// Switches plan. A smaller plan is refused while the organisation is too big for it.
+pub async fn change_plan(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(slug): Path<String>,
+    Body(input): Body<PlanPatch>,
+) -> ApiResult<Json<OrgView>> {
+    let mut org = org_for(&state.db, &user, &slug, OrgRole::Owner).await?;
+    if !state.plan_changes {
+        return Err(ApiError::Forbidden(
+            "Plans can't be changed here. Contact the operator.",
+        ));
+    }
+    let limits = input.plan.limits();
+    let mut filter = doc! { "_id": org.id, "plan": org.plan.as_str() };
+    // The filter repeats both checks, so someone joining at this moment cannot get past them.
+    if let Some(max) = limits.people {
+        if org.members.len() as i64 > max {
+            return Err(bad(format!(
+                "That plan is for up to {max} people. Remove some first."
+            )));
+        }
+        filter.insert(format!("members.{max}"), doc! { "$exists": false });
+    }
+    if let Some(max) = limits.projects {
+        if org.project_count > max {
+            return Err(bad(format!(
+                "That plan is for up to {max} projects. Delete some first."
+            )));
+        }
+        filter.insert("project_count", doc! { "$lte": max });
+    }
+    if let Some(max) = limits.storage {
+        if org.storage_bytes > max {
+            let max = megabytes(max);
+            return Err(bad(format!(
+                "That plan has room for {max} of files. Delete some first."
+            )));
+        }
+        filter.insert("storage_bytes", doc! { "$lte": max });
+    }
+    let update = doc! { "$set": { "plan": input.plan.as_str() } };
+    let ops = [
+        Op::UpdateOne(ORGS, filter, update),
+        live::org_changed(org.id),
+    ];
+    state.db.write_all(&ops).await?;
+    org.plan = input.plan;
+    view(&state, &org, &user).await
+}
+
+/// Adds a member in a transaction with `others`, as long as the plan has room.
+pub async fn add_member(
+    db: &Db,
+    org: &Org,
+    member: OrgMember,
+    mut others: Vec<Op>,
+) -> ApiResult<()> {
+    let limit = org.plan.limits().people;
+    check_room(limit, org.members.len() as i64)?;
+    let mut filter = doc! {
+        "_id": org.id,
+        "plan": org.plan.as_str(),
+        "members.user_id": { "$ne": member.user_id },
+    };
+    if let Some(max) = limit {
+        // The last allowed place in the list must still be empty.
+        filter.insert(format!("members.{}", max - 1), doc! { "$exists": false });
+    }
+    let push = doc! { "$push": { "members": to_document(&member)? } };
+    others.push(Op::UpdateOne(ORGS, filter, push));
+    others.push(live::org_changed(org.id));
+    db.write_all(&others).await
+}
+
+pub fn check_room(limit: Option<i64>, people: i64) -> ApiResult<()> {
+    if crate::plans::has_room(limit, people) {
+        return Ok(());
+    }
+    let max = limit.unwrap_or_default();
+    Err(ApiError::PlanLimit(format!(
+        "This organisation's plan is for up to {max} people, counting invitations."
+    )))
+}

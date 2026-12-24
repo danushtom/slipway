@@ -1,0 +1,17 @@
+# Built files and packages
+/target
+node_modules
+/web/dist
+*.log
+
+# Keys, passwords and settings that belong to one computer
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
+.claude/settings.local.json

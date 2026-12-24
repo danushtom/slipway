@@ -1,0 +1,14 @@
+[workspace]
+resolver = "3"
+members = ["server"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Argon2 is unusably slow without optimisation, which would drag out every sign-in and test.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

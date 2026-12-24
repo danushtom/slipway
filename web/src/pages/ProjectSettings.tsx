@@ -1,0 +1,78 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { FormEvent } from "react";
+import { useNavigate } from "react-router";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { api, splitPath } from "../api";
+import type { Project, ProjectSummary } from "../api";
+import { useProject } from "../data";
+import { useTitle } from "../hooks";
+import { changeNow } from "../pending";
+import { ConfirmButton, Field, PageHead } from "../ui";
+
+export function ProjectSettings() {
+  const { project, path } = useProject();
+  const { org } = splitPath(path);
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const save = useMutation({
+    mutationFn: (body: { name: string; description: string }) => api.updateProject(path, body),
+    onMutate: (body) => changeNow<Project>(client, ["project", path], (old) => ({ ...old, ...body })),
+    onSuccess: () => {
+      client.invalidateQueries({ queryKey: ["projects", org] });
+      toast.success("Project saved");
+    },
+    onError: (error, _body, undo) => {
+      toast.error(error.message);
+      undo?.();
+    },
+  });
+  const remove = useMutation({
+    mutationFn: () => api.deleteProject(path),
+    onMutate: () => {
+      navigate(`/o/${org}`);
+      return changeNow<ProjectSummary[]>(client, ["projects", org], (all) => all.filter((p) => p.key !== project.key));
+    },
+    onSuccess: () => {
+      toast.success(`${project.name} deleted`);
+      for (const name of ["project", "sprints", "items", "item"]) client.removeQueries({ queryKey: [name, path] });
+    },
+    onError: (error, _none, undo) => {
+      toast.error(error.message);
+      undo?.();
+    },
+    onSettled: () => {
+      for (const name of ["projects", "org"]) client.invalidateQueries({ queryKey: [name, org] });
+    },
+  });
+  useTitle("Settings", project.name);
+
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    save.mutate({ name: String(form.get("name")), description: String(form.get("description")) });
+  }
+
+  if (project.role !== "admin") return <p className="text-sm">Only admins can change these settings.</p>;
+  return (
+    <div className="w-full text-sm">
+      <PageHead title="Settings" />
+      <form onSubmit={onSubmit} className="grid max-w-md gap-4">
+        <Field label="Project name"><Input name="name" defaultValue={project.name} required maxLength={80} /></Field>
+        <Field label="Description (optional)"><Textarea name="description" defaultValue={project.description} rows={3} maxLength={500} /></Field>
+        <Button type="submit" variant="outline" className="justify-self-start">Save changes</Button>
+      </form>
+      <section className="mt-10 grid justify-items-start gap-2 border-t pt-6">
+        <h2 className="text-base font-medium">Delete project</h2>
+        <p className="text-muted-foreground">Deletes every item, sprint and comment in {project.name} for everyone.</p>
+        <ConfirmButton
+          label="Delete project" title={`Delete ${project.name}?`} action="Delete project" typeToConfirm={project.key}
+          description="All its items, sprints, comments and history are deleted for good. This can't be undone."
+          onConfirm={() => remove.mutate()}
+        />
+      </section>
+    </div>
+  );
+}
