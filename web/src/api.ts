@@ -12,7 +12,34 @@ export function splitPath(path: ProjectPath) {
 }
 
 export type Kind = "epic" | "feature" | "story" | "bug" | "task";
-export type ItemState = "todo" | "doing" | "review" | "done";
+/** What a state means, whatever the project calls it. */
+export type Category = "todo" | "active" | "done";
+export type FieldKind = "text" | "number" | "date" | "choice";
+export type FieldValue = string | number;
+
+/** A state items can be in, and a column on the board. */
+export interface StateDef {
+  id: string;
+  name: string;
+  category: Category;
+  icon: string;
+  color: string;
+  /** The most items the column should hold. */
+  limit: number | null;
+  /** Ids of the states an item can move to from here. Empty means all of them. */
+  next: string[];
+}
+
+/** A field a project adds to its items. */
+export interface FieldDef {
+  id: string;
+  name: string;
+  kind: FieldKind;
+  options: { id: string; name: string }[];
+  /** Item types that have it. Empty means all of them. */
+  types: Kind[];
+  on_card: boolean;
+}
 
 export interface User {
   id: string;
@@ -70,6 +97,86 @@ export interface ProjectSummary {
 
 export interface Project extends ProjectSummary {
   members: Member[];
+  states: StateDef[];
+  fields: FieldDef[];
+  /** Days the team works, 1 being Monday. */
+  work_days: number[];
+  /** Goes up when states or fields change. */
+  rev: number;
+}
+
+export type Test = "is" | "is_not" | "contains" | "not_contains" | "min" | "max" | "within" | "empty" | "not_empty";
+
+export interface Condition {
+  field: string;
+  test: Test;
+  values: (string | number | null)[];
+}
+
+/** What a query looks for. */
+export interface Definition {
+  match: "all" | "any";
+  conditions: Condition[];
+  sort: { field: string; descending: boolean } | null;
+}
+
+export interface SavedQuery {
+  id: string;
+  name: string;
+  shared: boolean;
+  owner_id: string;
+  owner_name: string;
+  definition: Definition;
+}
+
+export type WidgetKind = "count" | "breakdown" | "list" | "burndown" | "velocity";
+
+export interface Widget {
+  id: string;
+  kind: WidgetKind;
+  title: string;
+  wide: boolean;
+  /** Items to look at. Without one, all that are not finished. */
+  query_id: string | null;
+  /** For a breakdown: the field to count by. */
+  by: string | null;
+  measure: "items" | "points";
+}
+
+export interface Dashboard {
+  id: string;
+  name: string;
+  widgets: Widget[];
+  rev: number;
+}
+
+/** Items that share one value of a field. */
+export interface Group {
+  value: string | number | null;
+  items: number;
+  points: number;
+}
+
+export interface Capacity {
+  user_id: string;
+  per_day: number;
+  days_off: string[];
+}
+
+export interface CapacityPage {
+  people: Capacity[];
+  load: { user_id: string | null; items: number; points: number; done_points: number }[];
+}
+
+export interface SprintResult {
+  sprint_id: string;
+  name: string;
+  start: string;
+  end: string;
+  planned_items: number;
+  planned_points: number;
+  done_items: number;
+  done_points: number;
 }
 
 export interface Sprint {
@@ -84,13 +191,15 @@ export interface Item {
   number: number;
   type: Kind;
   title: string;
-  state: ItemState;
+  state: string;
   priority: number;
   points: number | null;
   assignee_id: string | null;
   parent: number | null;
   sprint_id: string | null;
   tags: string[];
+  /** Values of the project's own fields, by field id. */
+  fields: Record<string, FieldValue>;
   rank: number;
   rev: number;
   created_at: string;
@@ -183,14 +292,17 @@ export type ItemFields = Pick<
   ItemDetail,
   | "type" | "title" | "description" | "state" | "priority"
   | "points" | "assignee_id" | "parent" | "sprint_id" | "tags"
->;
+> & {
+  /** Only the fields named here change; null clears one. */
+  fields: Record<string, FieldValue | null>;
+};
 
 export interface Filters {
   q?: string;
   type?: string;
   assignee?: string;
   sprint?: string;
-  state?: ItemState;
+  state?: string;
   /** An item number, or "none" for the top level. */
   parent?: string;
 }
@@ -272,7 +384,30 @@ export const api = {
   createProject: (slug: string, body: { key: string; name: string; description: string }) =>
     request<Project>("POST", `${orgAt(slug)}/projects`, body),
   project: (path: ProjectPath) => request<Project>("GET", projectAt(path)),
-  updateProject: (path: ProjectPath, body: { name: string; description: string }) => request<Project>("PATCH", projectAt(path), body),
+  updateProject: (path: ProjectPath, body: { name?: string; description?: string; work_days?: number[] }) => request<Project>("PATCH", projectAt(path), body),
+  setStates: (path: ProjectPath, body: { rev: number; states: StateDef[]; moved: Record<string, string> }) =>
+    request<Project>("PUT", `${projectAt(path)}/states`, body),
+  setFields: (path: ProjectPath, body: { rev: number; fields: FieldDef[] }) => request<Project>("PUT", `${projectAt(path)}/fields`, body),
+  queries: (path: ProjectPath) => request<SavedQuery[]>("GET", `${projectAt(path)}/queries`),
+  createQuery: (path: ProjectPath, body: Pick<SavedQuery, "name" | "shared" | "definition">) =>
+    request<SavedQuery>("POST", `${projectAt(path)}/queries`, body),
+  updateQuery: (path: ProjectPath, id: string, body: Pick<SavedQuery, "name" | "shared" | "definition">) =>
+    request<SavedQuery>("PUT", `${projectAt(path)}/queries/${id}`, body),
+  deleteQuery: (path: ProjectPath, id: string) => request<void>("DELETE", `${projectAt(path)}/queries/${id}`),
+  search: (path: ProjectPath, body: { definition: Definition; today: string; tz: string; after: string | null; limit?: number }, signal?: AbortSignal) =>
+    request<ItemPage>("POST", `${projectAt(path)}/search`, body, signal),
+  breakdown: (path: ProjectPath, body: { definition: Definition; today: string; tz: string; by: string }) =>
+    request<Group[]>("POST", `${projectAt(path)}/breakdown`, body),
+  dashboards: (path: ProjectPath) => request<Dashboard[]>("GET", `${projectAt(path)}/dashboards`),
+  createDashboard: (path: ProjectPath, body: Pick<Dashboard, "name" | "widgets">) =>
+    request<Dashboard>("POST", `${projectAt(path)}/dashboards`, body),
+  updateDashboard: (path: ProjectPath, { id, ...body }: Dashboard) => request<Dashboard>("PUT", `${projectAt(path)}/dashboards/${id}`, body),
+  deleteDashboard: (path: ProjectPath, id: string) => request<void>("DELETE", `${projectAt(path)}/dashboards/${id}`),
+  capacity: (path: ProjectPath, sprint: string) => request<CapacityPage>("GET", `${projectAt(path)}/sprints/${sprint}/capacity`),
+  setCapacity: (path: ProjectPath, sprint: string, people: Capacity[]) =>
+    request<CapacityPage>("PUT", `${projectAt(path)}/sprints/${sprint}/capacity`, { people }),
+  velocity: (path: ProjectPath, today: string, tz: string) =>
+    request<SprintResult[]>("GET", `${projectAt(path)}/sprints/velocity${query({ today, tz })}`),
   deleteProject: (path: ProjectPath) => request<void>("DELETE", projectAt(path)),
   addMember: (path: ProjectPath, body: { user_id: string; role: Role }) =>
     request<Project>("POST", `${projectAt(path)}/members`, body),
@@ -298,7 +433,7 @@ export const api = {
     request<Item>("POST", `${projectAt(path)}/items`, body),
   updateItem: (path: ProjectPath, number: number, body: Partial<ItemFields> & { rev: number }) =>
     request<ItemDetail>("PATCH", `${projectAt(path)}/items/${number}`, body),
-  moveItem: (path: ProjectPath, number: number, body: { state: ItemState } & Beside) =>
+  moveItem: (path: ProjectPath, number: number, body: { state: string } & Beside) =>
     request<Item>("POST", `${projectAt(path)}/items/${number}/move`, body),
   deleteItem: (path: ProjectPath, number: number) =>
     request<void>("DELETE", `${projectAt(path)}/items/${number}`),

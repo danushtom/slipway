@@ -1,10 +1,11 @@
 import { ArrowDownIcon, ArrowUpIcon, EllipsisVerticalIcon } from "lucide-react";
 import { toast } from "sonner";
-import type { Beside, Item, ItemState } from "./api";
+import type { Beside, Item } from "./api";
 import { Button } from "./components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./components/ui/dropdown-menu";
 import { cn } from "./lib/utils";
-import { STATES, StateIcon } from "./ui";
+import { useProject } from "./data";
+import { StateIcon, canMove } from "./states";
 
 /** Does with a menu what dragging does, for keyboards, touch screens and screen readers. */
 export function MoveMenu(props: {
@@ -12,11 +13,12 @@ export function MoveMenu(props: {
   item: Item;
   previous?: Item;
   next?: Item;
-  onMove: (state: ItemState, beside: Beside) => void;
+  onMove: (state: string, beside: Beside) => void;
   withStates?: boolean;
   className?: string;
 }) {
   const { name, item, previous, next, onMove } = props;
+  const { states } = useProject().project;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -33,15 +35,15 @@ export function MoveMenu(props: {
         {props.withStates && (
           <>
             <DropdownMenuSeparator />
-            {STATES.filter((s) => s.id !== item.state).map((s) => (
+            {states.filter((s) => s.id !== item.state && canMove(states, item.state, s.id)).map((s) => (
               <DropdownMenuItem
                 key={s.id}
                 onSelect={() => {
                   onMove(s.id, {});
-                  toast.success(`${name} moved to ${s.label}`);
+                  toast.success(`${name} moved to ${s.name}`);
                 }}
               >
-                <StateIcon state={s.id} /> Move to {s.label}
+                <StateIcon state={s} /> Move to {s.name}
               </DropdownMenuItem>
             ))}
           </>

@@ -11,6 +11,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { api } from "../api";
 import { Burndown } from "../BurndownChart";
+import { CapacityTable } from "../CapacityTable";
+import { Velocity } from "../VelocityChart";
 import type { Sprint } from "../api";
 import { refreshLists, useProject, useSprintProgress } from "../data";
 import { addDays, formatDay, parseDay, sprintPhase, toDay } from "../dates";
@@ -77,6 +79,7 @@ export function Sprints() {
   const [editing, setEditing] = useState<Editing | null>(null);
   /** Charts opened or closed by hand. The active sprint's is open to begin with. */
   const [charts, setCharts] = useState<Record<string, boolean>>({});
+  const [planning, setPlanning] = useState<Record<string, boolean>>({});
   const list = useGlide<HTMLUListElement>();
   const queryKey = ["sprints", path];
   const save = useMutation({
@@ -148,6 +151,9 @@ export function Sprints() {
                   {!isPending(sprint.id) && total > 0 && (
                     <Button variant="outline" size="sm" aria-expanded={charts[sprint.id] ?? phase === "Active"} onClick={() => setCharts({ ...charts, [sprint.id]: !(charts[sprint.id] ?? phase === "Active") })}>Burndown</Button>
                   )}
+                  {!isPending(sprint.id) && (
+                    <Button variant="outline" size="sm" aria-expanded={!!planning[sprint.id]} onClick={() => setPlanning({ ...planning, [sprint.id]: !planning[sprint.id] })}>Capacity</Button>
+                  )}
                   <Button asChild variant="outline" size="sm"><Link to={`../board?sprint=${sprint.id}`}>Open board</Link></Button>
                   {canEdit && !isPending(sprint.id) && (
                     <>
@@ -161,12 +167,16 @@ export function Sprints() {
                   )}
                 </div>
                 {total > 0 && (charts[sprint.id] ?? phase === "Active") && <div className="border-t pt-4"><Burndown path={path} sprint={sprint} /></div>}
+                {planning[sprint.id] && <div className="animate-in border-t pt-4 duration-200 fade-in-0 slide-in-from-top-1"><CapacityTable sprint={sprint} /></div>}
               </li>
             );
           })}
         </ul>
       )}
       <LoadMore query={query} skeleton={null} />
+      {sprints.some((s) => s.start <= today) && (
+        <section aria-label="Velocity" className="mt-3 rounded-lg border bg-card p-4 text-sm shadow-xs"><Velocity path={path} /></section>
+      )}
       {editing && (
         <Modal key={editing.form} title={editing.id ? "Edit sprint" : "New sprint"} onClose={() => setEditing((current) => (current === editing ? null : current))}>
           <SprintForm editing={editing} onSave={save.mutate} />

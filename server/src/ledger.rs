@@ -5,7 +5,7 @@ use mongodb::bson::{DateTime, doc, oid::ObjectId};
 
 use crate::{
     db::{Op, SPRINT_LOG},
-    models::{ItemState, WorkItem},
+    models::{Category, WorkItem},
 };
 
 /// What one item adds to its sprint.
@@ -21,7 +21,7 @@ struct Share {
 impl Share {
     fn of(item: &WorkItem) -> Option<Self> {
         let points = item.points.unwrap_or(0.0);
-        let done = item.state == ItemState::Done;
+        let done = item.category == Category::Done;
         Some(Self {
             sprint_id: item.sprint_id?,
             items: 1,

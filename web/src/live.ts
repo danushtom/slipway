@@ -6,7 +6,7 @@ import { splitPath } from "./api";
 
 /** Says that something changed, never what. It is then fetched the normal way. */
 export interface Note {
-  topic: "item" | "comment" | "sprint" | "project" | "org" | "notification" | "resync";
+  topic: "item" | "comment" | "sprint" | "query" | "dashboard" | "project" | "org" | "notification" | "resync";
   org?: string | null;
   project?: ProjectPath | null;
   number?: number | null;
@@ -22,13 +22,18 @@ export function affected({ topic, org, project, number }: Note): QueryKey[] {
   switch (topic) {
     case "item":
       return [
-        ["items", project], ["item-search", project], ["sprint-progress", project], ["burndown", project],
-        ["item", project, number], ["activity", project, number], ["attachments", project, number],
+        ...["items", "item-search", "sprint-progress", "burndown", "search", "breakdown", "capacity", "velocity"].map((name) => [name, project]),
+        // Without a number, many items changed at once.
+        ...["item", "activity", "attachments"].map((name) => (number ? [name, project, number] : [name, project])),
       ];
     case "comment":
       return [["comments", project, number]];
     case "sprint":
-      return [["sprints", project], ["sprint-progress", project], ["burndown", project], ["items", project]];
+      return ["sprints", "sprint-progress", "burndown", "items", "capacity", "velocity", "search"].map((name) => [name, project]);
+    case "query":
+      return [["queries", project]];
+    case "dashboard":
+      return [["dashboards", project]];
     case "project":
       return [["project", project], ["projects", slug], ["org", slug]];
   }

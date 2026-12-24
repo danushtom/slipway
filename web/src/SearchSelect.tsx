@@ -6,9 +6,10 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { Popover, PopoverContent, PopoverTrigger } from "./components/ui/popover";
 import { LineSkeletons } from "./loading";
 import { cn } from "./lib/utils";
-import type { Sprint, User } from "./api";
+import type { Sprint, StateDef, User } from "./api";
 import { isPending } from "./pending";
-import { KINDS, KindIcon, PRIORITIES, Person, PriorityIcon, STATES, StateIcon } from "./ui";
+import { KINDS, KindIcon, PRIORITIES, Person, PriorityIcon } from "./ui";
+import { StateIcon } from "./states";
 
 export interface Option {
   value: string;
@@ -119,7 +120,8 @@ export const sprintOptions = (sprints: Sprint[]): Option[] =>
 export const kindOptions = (kinds = KINDS): Option[] =>
   kinds.map((k) => ({ value: k.id, label: k.label, icon: <KindIcon kind={k.id} /> }));
 
-export const stateOptions: Option[] = STATES.map((s) => ({ value: s.id, label: s.label, icon: <StateIcon state={s.id} /> }));
+export const stateOptions = (states: StateDef[]): Option[] =>
+  states.map((s) => ({ value: s.id, label: s.name, icon: <StateIcon state={s} /> }));
 
 export const priorityOptions: Option[] = PRIORITIES.map(({ label }, i) => ({
   value: String(i + 1),

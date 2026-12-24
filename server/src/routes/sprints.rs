@@ -1,13 +1,10 @@
 use axum::{Json, extract::State, http::StatusCode};
 use chrono::NaiveDate;
 use futures_util::TryStreamExt;
-use mongodb::{
-    bson::{Bson, Document, doc, oid::ObjectId, to_document},
-    error::ErrorKind,
-};
+use mongodb::bson::{Bson, Document, doc, oid::ObjectId, to_document};
 use serde::{Deserialize, Serialize};
 
-use super::{Body, Path, Query, object_id, text};
+use super::{Body, Path, Query, object_id, text, zone_error};
 use crate::{
     AppState,
     auth::{CurrentUser, project_for},
@@ -59,6 +56,7 @@ impl SprintInput {
             goal: text(&self.goal, "Goal", 0, 500)?,
             start: self.start.format("%Y-%m-%d").to_string(),
             end: self.end.format("%Y-%m-%d").to_string(),
+            capacity: vec![],
         })
     }
 }
@@ -96,7 +94,7 @@ pub async fn progress(
     Path((org, key)): Path<(String, String)>,
 ) -> ApiResult<Json<Vec<Progress>>> {
     let project = project_for(&state.db, &user, &org, &key, Role::Viewer).await?;
-    let is_done = doc! { "$cond": [{ "$eq": ["$state", "done"] }, 1_i64, 0_i64] };
+    let is_done = doc! { "$cond": [{ "$eq": ["$category", "done"] }, 1_i64, 0_i64] };
     let rows: Vec<Document> = state
         .db
         .items()
@@ -167,11 +165,7 @@ pub async fn burndown(
             .await
     }
     .await;
-    let rows = rows.map_err(|e: mongodb::error::Error| match &*e.kind {
-        // MongoDB's code for a time zone it does not know.
-        ErrorKind::Command(c) if c.code == 40485 => bad("That time zone is not known."),
-        _ => e.into(),
-    })?;
+    let rows = rows.map_err(zone_error)?;
     let number = |row: &Document, name: &str| row.get(name).and_then(Bson::as_f64).unwrap_or(0.0);
     let count = |row: &Document, name: &str| row.get_i64(name).unwrap_or(0);
     Ok(Json(
@@ -217,7 +211,9 @@ pub async fn update(
     if state.db.sprints().find_one(filter.clone()).await?.is_none() {
         return Err(MISSING);
     }
-    let set = to_document(&sprint)?;
+    let mut set = to_document(&sprint)?;
+    // Has an address of its own, and is not part of what was sent here.
+    set.remove("capacity");
     state
         .db
         .write_all(&[

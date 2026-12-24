@@ -1,7 +1,9 @@
-use mongodb::bson::{Binary, DateTime, oid::ObjectId};
+use std::collections::HashMap;
+
+use mongodb::bson::{Binary, DateTime, Document, oid::ObjectId};
 use serde::{Deserialize, Serialize};
 
-use crate::plans::Plan;
+use crate::{plans::Plan, query::Definition};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct User {
@@ -122,6 +124,14 @@ pub struct Project {
     pub name: String,
     pub description: String,
     pub members: Vec<Member>,
+    pub states: Vec<StateDef>,
+    pub fields: Vec<FieldDef>,
+    /// Days the team works, 1 being Monday.
+    pub work_days: Vec<u8>,
+    /// Goes up when states or fields change.
+    pub rev: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settling: Option<Settling>,
     pub created_at: DateTime,
 }
 
@@ -158,25 +168,80 @@ impl Kind {
     }
 }
 
+/// What a state means, whatever the project calls it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ItemState {
+pub enum Category {
     #[default]
     Todo,
-    Doing,
-    Review,
+    Active,
     Done,
 }
 
-impl ItemState {
+impl Category {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Todo => "todo",
-            Self::Doing => "doing",
-            Self::Review => "review",
+            Self::Active => "active",
             Self::Done => "done",
         }
     }
+}
+
+/// A state items can be in, and a column on the board.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StateDef {
+    pub id: String,
+    pub name: String,
+    pub category: Category,
+    pub icon: String,
+    pub color: String,
+    /// How many items the column should hold at most. A reminder, not a barrier.
+    pub limit: Option<i64>,
+    /// States an item can move to from here. Empty means all of them.
+    #[serde(default)]
+    pub next: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FieldKind {
+    Text,
+    Number,
+    Date,
+    Choice,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FieldOption {
+    pub id: String,
+    pub name: String,
+}
+
+/// A field a project adds to its items.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FieldDef {
+    pub id: String,
+    pub name: String,
+    pub kind: FieldKind,
+    #[serde(default)]
+    pub options: Vec<FieldOption>,
+    /// Item types that have the field. Empty means all of them.
+    #[serde(default)]
+    pub types: Vec<Kind>,
+    /// Whether cards on the board show it.
+    #[serde(default)]
+    pub on_card: bool,
+}
+
+/// A workflow change that items are still being brought in line with.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Settling {
+    pub moved: HashMap<String, String>,
+    /// Names of the states before the change, for the items' history.
+    pub names: HashMap<String, String>,
+    pub actor_id: ObjectId,
+    pub actor_name: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -191,7 +256,13 @@ pub struct WorkItem {
     /// Left out of list queries, hence the default.
     #[serde(default)]
     pub description: String,
-    pub state: ItemState,
+    /// Id of a state of the project.
+    pub state: String,
+    /// What that state means. Always kept in step with it.
+    pub category: Category,
+    /// Values of the project's own fields, by field id.
+    #[serde(default)]
+    pub fields: Document,
     /// 1 is most urgent, 4 is least.
     pub priority: i32,
     pub points: Option<f64>,
@@ -223,6 +294,74 @@ pub struct Sprint {
     /// ISO dates (YYYY-MM-DD) stored as text: they sort correctly and carry no time zone.
     pub start: String,
     pub end: String,
+    #[serde(default)]
+    pub capacity: Vec<Capacity>,
+}
+
+/// How much one person can do in a sprint.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Capacity {
+    pub user_id: ObjectId,
+    pub per_day: f64,
+    /// ISO dates, like a sprint's own.
+    pub days_off: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedQuery {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub owner_id: ObjectId,
+    pub owner_name: String,
+    pub name: String,
+    /// Whether everyone in the project sees it, or only its owner.
+    pub shared: bool,
+    pub definition: Definition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WidgetKind {
+    Count,
+    Breakdown,
+    List,
+    Burndown,
+    Velocity,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Measure {
+    #[default]
+    Items,
+    Points,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Widget {
+    pub id: String,
+    pub kind: WidgetKind,
+    pub title: String,
+    /// Takes up two places in a row instead of one.
+    #[serde(default)]
+    pub wide: bool,
+    /// Items to look at. Without one, all that are not done.
+    pub query_id: Option<String>,
+    /// For a breakdown: the field to count by.
+    pub by: Option<String>,
+    #[serde(default)]
+    pub measure: Measure,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Dashboard {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub name: String,
+    pub widgets: Vec<Widget>,
+    pub rev: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -19,6 +19,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Db::connect(&config.mongo_uri, &config.db_name)
         .await
         .map_err(|e| format!("Could not use MongoDB. Is it running as a replica set? {e}"))?;
+    slipway::workflow::upgrade(&db)
+        .await
+        .map_err(|e| format!("Could not upgrade the database: {e:?}"))?;
     let cleaner = db.clone();
     tokio::spawn(async move {
         if let Err(error) = cleaner.clean_up().await {

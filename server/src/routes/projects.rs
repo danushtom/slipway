@@ -12,8 +12,9 @@ use crate::{
     db::{Db, ITEMS, NOTIFICATIONS, ORGS, Op, PROJECTS, PURGES},
     error::{ApiError, ApiResult, bad},
     live,
-    models::{Member, OrgRole, Project, Role, User},
+    models::{FieldDef, Member, OrgRole, Project, Role, StateDef, User},
     plans::has_room,
+    workflow::{default_states, default_work_days},
 };
 
 const NOT_A_MEMBER: ApiError = ApiError::NotFound("That person is not in this project.");
@@ -31,6 +32,11 @@ pub struct ProjectView {
     #[serde(flatten)]
     summary: ProjectSummary,
     members: Vec<MemberView>,
+    states: Vec<StateDef>,
+    fields: Vec<FieldDef>,
+    work_days: Vec<u8>,
+    /// Send this back when changing states or fields.
+    rev: i64,
 }
 
 #[derive(Serialize)]
@@ -54,6 +60,7 @@ pub struct NewProject {
 pub struct ProjectPatch {
     name: Option<String>,
     description: Option<String>,
+    work_days: Option<Vec<u8>>,
 }
 
 #[derive(Deserialize)]
@@ -77,7 +84,7 @@ fn summary(access: &Access, user: &User) -> ProjectSummary {
     }
 }
 
-async fn view(db: &Db, access: &Access, user: &User) -> ApiResult<Json<ProjectView>> {
+pub async fn view(db: &Db, access: &Access, user: &User) -> ApiResult<Json<ProjectView>> {
     let members = &access.project.members;
     let ids: Vec<ObjectId> = members.iter().map(|m| m.user_id).collect();
     let users: Vec<User> = db
@@ -99,9 +106,14 @@ async fn view(db: &Db, access: &Access, user: &User) -> ApiResult<Json<ProjectVi
         })
         .collect();
     members.sort_by_key(|m| m.name.to_lowercase());
+    let project = &access.project;
     Ok(Json(ProjectView {
         summary: summary(access, user),
         members,
+        states: project.states.clone(),
+        fields: project.fields.clone(),
+        work_days: project.work_days.clone(),
+        rev: project.rev,
     }))
 }
 
@@ -161,6 +173,11 @@ pub async fn create(
             user_id: user.id,
             role: Role::Admin,
         }],
+        states: default_states(),
+        fields: vec![],
+        work_days: default_work_days(),
+        rev: 1,
+        settling: None,
         created_at: DateTime::now(),
     };
     let same_key = doc! { "org_id": org.id, "key": &project.key };
@@ -219,7 +236,19 @@ pub async fn update(
     if let Some(description) = input.description {
         project.description = text(&description, "Description", 0, 500)?;
     }
-    let set = doc! { "name": &project.name, "description": &project.description };
+    if let Some(mut days) = input.work_days {
+        days.sort_unstable();
+        days.dedup();
+        if days.is_empty() || days.iter().any(|day| !(1..=7).contains(day)) {
+            return Err(bad("Choose at least one working day."));
+        }
+        project.work_days = days;
+    }
+    let set = doc! {
+        "name": &project.name,
+        "description": &project.description,
+        "work_days": to_bson(&project.work_days)?,
+    };
     state
         .db
         .write_all(&[

@@ -9,7 +9,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
-use mongodb::bson::oid::ObjectId;
+use mongodb::bson::{Document, doc, oid::ObjectId};
 use serde_json::{Value, json};
 use slipway::{app, config::Config, db::Db, live::Hub};
 use std::{sync::Arc, time::Duration};
@@ -126,6 +126,41 @@ impl Client {
         unread
     }
 
+    async fn put(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        self.send(Method::PUT, path, Some(body)).await
+    }
+
+    /// Changes an item of WEB, whatever its revision, and returns the reply.
+    async fn edit(&self, number: i64, mut body: Value) -> (StatusCode, Value) {
+        let path = format!("/orgs/acme/projects/WEB/items/{number}");
+        body["rev"] = self.get(&path).await.1["rev"].clone();
+        self.patch(&path, body).await
+    }
+
+    /// Numbers of the items a query finds, page by page.
+    async fn search(&self, definition: Value, limit: u32) -> Vec<i64> {
+        let (mut found, mut after) = (Vec::new(), Value::Null);
+        loop {
+            let body = json!({
+                "definition": definition, "today": today(0), "tz": "UTC",
+                "after": after, "limit": limit,
+            });
+            let (status, page) = self.post("/orgs/acme/projects/WEB/search", body).await;
+            assert_eq!(status, StatusCode::OK, "{page}");
+            found.extend(
+                page["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|i| i["number"].as_i64().unwrap()),
+            );
+            after = page["next"].clone();
+            if after.is_null() {
+                return found;
+            }
+        }
+    }
+
     async fn create_org(&self, slug: &str) {
         let (status, org) = self
             .post("/orgs", json!({ "name": slug, "slug": slug }))
@@ -195,6 +230,12 @@ impl Client {
             .map(|i| i["number"].as_i64().unwrap())
             .collect()
     }
+}
+
+/// A day relative to today, as YYYY-MM-DD in UTC.
+fn today(offset: i64) -> String {
+    let day = chrono::Utc::now().date_naive() + chrono::Duration::days(offset);
+    day.format("%Y-%m-%d").to_string()
 }
 
 struct Listener(Body);
@@ -431,7 +472,7 @@ async fn editing_records_history_and_detects_conflicts() {
             latest["changes"],
             json!([
                 { "field": "title", "from": "Sign in", "to": "Log in" },
-                { "field": "state", "from": "todo", "to": "doing" },
+                { "field": "state", "from": "To do", "to": "In progress" },
                 { "field": "points", "from": null, "to": "3" },
             ])
         );
@@ -1065,6 +1106,73 @@ async fn organisations_cannot_reach_each_other() {
                 format!("{project}/sprints/{sprint_id}/burndown"),
                 None,
             ),
+            (
+                Method::GET,
+                format!("{project}/sprints/{sprint_id}/capacity"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("{project}/sprints/{sprint_id}/capacity"),
+                Some(json!({ "people": [] })),
+            ),
+            (
+                Method::GET,
+                format!("{project}/sprints/velocity?today=2027-01-04"),
+                None,
+            ),
+            (
+                Method::PUT,
+                format!("{project}/states"),
+                Some(json!({ "rev": 1, "states": [] })),
+            ),
+            (
+                Method::PUT,
+                format!("{project}/fields"),
+                Some(json!({ "rev": 1, "fields": [] })),
+            ),
+            (Method::GET, format!("{project}/queries"), None),
+            (
+                Method::POST,
+                format!("{project}/queries"),
+                Some(json!({ "name": "Q", "definition": {} })),
+            ),
+            (
+                Method::PUT,
+                format!("{project}/queries/{sprint_id}"),
+                Some(json!({ "name": "Q", "definition": {} })),
+            ),
+            (
+                Method::DELETE,
+                format!("{project}/queries/{sprint_id}"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("{project}/search"),
+                Some(json!({ "definition": {}, "today": "2027-01-04" })),
+            ),
+            (
+                Method::POST,
+                format!("{project}/breakdown"),
+                Some(json!({ "definition": {}, "today": "2027-01-04", "by": "state" })),
+            ),
+            (Method::GET, format!("{project}/dashboards"), None),
+            (
+                Method::POST,
+                format!("{project}/dashboards"),
+                Some(json!({ "name": "D" })),
+            ),
+            (
+                Method::PUT,
+                format!("{project}/dashboards/{sprint_id}"),
+                Some(json!({ "name": "D" })),
+            ),
+            (
+                Method::DELETE,
+                format!("{project}/dashboards/{sprint_id}"),
+                None,
+            ),
         ];
         for (method, path, body) in attempts {
             let (status, reply) = eve.send(method.clone(), &path, body).await;
@@ -1506,7 +1614,7 @@ async fn notifications_go_to_the_right_people() {
         );
         let (_, page) = ada.get("/notifications").await;
         assert_eq!(page["items"][0]["detail"], "Finished");
-        assert_eq!(page["items"][1]["detail"], "done");
+        assert_eq!(page["items"][1]["detail"], "Done");
         assert_eq!(page["items"][0]["path"], "acme/WEB");
 
         // A mention counts only if the name is in the text and the person has access. Cy is
@@ -1756,6 +1864,523 @@ async fn storage_limits_and_stray_files() {
         );
         guest.db.sweep_files(Duration::ZERO).await.unwrap();
         assert_eq!(guest.db.stored_files().await.unwrap(), 2);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn custom_workflows() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let sprint = json!({ "name": "S", "start": today(0), "end": today(9) });
+        let (_, sprint) = ada.post(&format!("{base}/sprints"), sprint).await;
+        let sprint = sprint["id"].as_str().unwrap().to_owned();
+        let new = |state: &str| {
+            json!({ "type": "task", "title": "T", "state": state, "points": 2, "sprint_id": sprint })
+        };
+        let (a, b) = (ada.item(new("review")).await, ada.item(new("doing")).await);
+        ada.item(new("todo")).await;
+        let done = || async {
+            let (_, days) = ada.get(&format!("{base}/sprints/{sprint}/burndown")).await;
+            let sum = |name: &str| -> f64 {
+                days.as_array().unwrap().iter().map(|d| d[name].as_f64().unwrap()).sum()
+            };
+            let (_, progress) = ada.get(&format!("{base}/sprints/progress")).await;
+            // The history and the items themselves must always tell the same story.
+            assert_eq!(progress[0]["done"].as_f64().unwrap(), sum("done_items"));
+            assert_eq!(progress[0]["total"].as_f64().unwrap(), sum("items"));
+            sum("done_points")
+        };
+        assert_eq!(done().await, 0.0);
+
+        let project = || async { ada.get(base).await.1 };
+        let states = project().await["states"].clone();
+        assert_eq!(states[0]["name"], "To do");
+        let save = |rev: i64, states: Value, moved: Value| {
+            let ada = ada.clone();
+            let body = json!({ "rev": rev, "states": states, "moved": moved });
+            async move { ada.put(&format!("{base}/states"), body).await }
+        };
+
+        // Things a workflow cannot be.
+        let mut no_end = states.clone();
+        no_end[3]["category"] = json!("active");
+        let mut twins = states.clone();
+        twins[1]["name"] = json!("to DO");
+        let mut nowhere = states.clone();
+        nowhere[0]["next"] = json!(["missing"]);
+        let mut one = states.clone();
+        one.as_array_mut().unwrap().truncate(1);
+        for wrong in [no_end, twins, nowhere, one, json!([])] {
+            assert_eq!(save(1, wrong, json!({})).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(save(7, states.clone(), json!({})).await.0, StatusCode::CONFLICT);
+
+        // "In review" now counts as finished, so what is in it is done, also in the chart.
+        let mut second = states.clone();
+        second[2]["category"] = json!("done");
+        second[2]["name"] = json!("Shipped");
+        assert_eq!(save(1, second.clone(), json!({})).await.0, StatusCode::OK);
+        assert_eq!(done().await, 2.0);
+        assert_eq!(ada.get(&format!("{base}/items/{a}")).await.1["rev"], 1);
+
+        // A new state replaces "In progress". Its items need somewhere to go.
+        let mut third = second.clone();
+        third[1] = json!({
+            "id": "new-1", "name": "Building", "category": "active", "icon": "hammer",
+            "color": "blue", "limit": 3, "next": ["review"],
+        });
+        let (status, reply) = save(2, third.clone(), json!({})).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(reply["error"].as_str().unwrap().contains("In progress"), "{reply}");
+        let (status, saved) = save(2, third, json!({ "doing": "new-1" })).await;
+        assert_eq!(status, StatusCode::OK, "{saved}");
+        let building = saved["states"][1]["id"].as_str().unwrap().to_owned();
+        assert_ne!(building, "new-1");
+        let (_, item) = ada.get(&format!("{base}/items/{b}")).await;
+        assert_eq!((&item["state"], &item["rev"]), (&json!(building), &json!(2)));
+        let history = ada.page(&format!("{base}/items/{b}/activity")).await;
+        assert_eq!(
+            history[0]["changes"],
+            json!([{ "field": "state", "from": "In progress", "to": "Building" }])
+        );
+
+        // From there items may only go to "Shipped", by moving and by editing alike.
+        let (status, reply) = ada.edit(b, json!({ "state": "todo" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        let move_to = |state: &str| {
+            let (ada, body) = (ada.clone(), json!({ "state": state }));
+            async move { ada.post(&format!("{base}/items/{b}/move"), body).await.0 }
+        };
+        assert_eq!(move_to("done").await, StatusCode::BAD_REQUEST);
+        assert_eq!(move_to("doing").await, StatusCode::BAD_REQUEST);
+        assert_eq!(move_to("review").await, StatusCode::OK);
+        assert_eq!(done().await, 4.0);
+
+        // New items start in the first state.
+        let plain = ada.item(json!({ "type": "task", "title": "Plain" })).await;
+        assert_eq!(ada.get(&format!("{base}/items/{plain}")).await.1["state"], "todo");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn removing_a_state_moves_many_items() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let sprint = json!({ "name": "S", "start": today(0), "end": today(9) });
+        let sprint = ada.post(&format!("{base}/sprints"), sprint).await.1["id"].clone();
+        // More than one batch, while other items keep being created and moved.
+        for start in (0..120).step_by(20) {
+            let made = (start..start + 20).map(|n| {
+                let ada = ada.clone();
+                let body = json!({
+                    "type": "task", "title": format!("T{n}"), "state": "review",
+                    "points": 1, "sprint_id": sprint,
+                });
+                tokio::spawn(async move { ada.item(body).await })
+            });
+            for task in made.collect::<Vec<_>>() {
+                task.await.unwrap();
+            }
+        }
+        let mut states = ada.get(base).await.1["states"].clone();
+        states.as_array_mut().unwrap().remove(2);
+        let busy = {
+            let ada = ada.clone();
+            tokio::spawn(async move {
+                for n in 1..=15 {
+                    ada.post(
+                        &format!("{base}/items/{n}/move"),
+                        json!({ "state": "doing" }),
+                    )
+                    .await;
+                }
+            })
+        };
+        let body = json!({ "rev": 1, "states": states, "moved": { "review": "done" } });
+        let (status, reply) = ada.put(&format!("{base}/states"), body).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        busy.await.unwrap();
+
+        let count = |state: &'static str| {
+            let ada = ada.clone();
+            async move {
+                ada.get(&format!("{base}/items?state={state}")).await.1["total"]
+                    .as_i64()
+                    .unwrap()
+            }
+        };
+        let (doing, done) = (count("doing").await, count("done").await);
+        assert_eq!(doing + done, 120);
+        let (_, progress) = ada.get(&format!("{base}/sprints/progress")).await;
+        assert_eq!(progress[0]["done"], done);
+        let id = sprint.as_str().unwrap();
+        let (_, days) = ada.get(&format!("{base}/sprints/{id}/burndown")).await;
+        let logged: i64 = days
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["done_items"].as_i64().unwrap())
+            .sum();
+        assert_eq!(logged, done);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn custom_fields() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let set = |rev: i64, fields: Value| {
+            let ada = ada.clone();
+            async move {
+                let body = json!({ "rev": rev, "fields": fields });
+                ada.put(&format!("{base}/fields"), body).await
+            }
+        };
+        let choice = |options: Value| json!([{ "id": "new-1", "name": "S", "kind": "choice", "options": options }]);
+        for wrong in [
+            choice(json!([])),
+            choice(json!([{ "id": "new-2", "name": "A" }, { "id": "new-3", "name": "a" }])),
+            json!([{ "id": "new-1", "name": " ", "kind": "text" }]),
+            json!([{ "id": "x", "name": "A", "kind": "text" }, { "id": "y", "name": "a", "kind": "date" }]),
+        ] {
+            assert_eq!(set(1, wrong).await.0, StatusCode::BAD_REQUEST);
+        }
+        let (status, project) = set(1, json!([
+            { "id": "new-1", "name": "Severity", "kind": "choice", "types": ["bug"], "on_card": true,
+              "options": [{ "id": "new-2", "name": "Low" }, { "id": "new-3", "name": "High" }] },
+            { "id": "new-4", "name": "Due", "kind": "date" },
+            { "id": "new-5", "name": "Cost", "kind": "number" },
+            { "id": "new-6", "name": "Customer", "kind": "text" },
+        ])).await;
+        assert_eq!(status, StatusCode::OK, "{project}");
+        let fields = project["fields"].clone();
+        let id = |n: usize| fields[n]["id"].as_str().unwrap().to_owned();
+        let (severity, due, cost, customer) = (id(0), id(1), id(2), id(3));
+        let high = fields[0]["options"][1]["id"].clone();
+
+        let bug = ada
+            .item(json!({ "type": "bug", "title": "B", "fields": { &severity: high, &cost: 12.5 } }))
+            .await;
+        let path = format!("{base}/items/{bug}");
+        assert_eq!(ada.get(&path).await.1["fields"], json!({ &severity: high, &cost: 12.5 }));
+
+        // Only the fields named in an edit change, and null clears one.
+        let change = json!({ "fields": { &due: "2027-02-01", &cost: null, &customer: " Ann " } });
+        let (status, item) = ada.edit(bug, change).await;
+        assert_eq!(status, StatusCode::OK, "{item}");
+        let expected = json!({ &severity: high, &due: "2027-02-01", &customer: "Ann" });
+        assert_eq!(item["fields"], expected);
+        let history = ada.page(&format!("{path}/activity")).await;
+        assert_eq!(
+            history[0]["changes"],
+            json!([
+                { "field": "Due", "from": null, "to": "2027-02-01" },
+                { "field": "Cost", "from": "12.5", "to": null },
+                { "field": "Customer", "from": null, "to": "Ann" },
+            ])
+        );
+
+        for wrong in [
+            json!({ &severity: "Extreme" }),
+            json!({ &due: "2027-02-30" }),
+            json!({ &cost: "lots" }),
+            json!({ &customer: "x".repeat(501) }),
+            json!({ "missing": 1 }),
+            json!({ "$where": "1" }),
+        ] {
+            let (status, _) = ada.edit(bug, json!({ "fields": wrong })).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+        }
+        let task = json!({ "type": "task", "title": "T", "fields": { &severity: high } });
+        assert_eq!(ada.post(&format!("{base}/items"), task).await.0, StatusCode::BAD_REQUEST);
+
+        // A field can be renamed, but not turned into another kind.
+        let mut renamed = fields.clone();
+        renamed[0]["name"] = json!("Impact");
+        renamed[0]["options"][1]["name"] = json!("Severe");
+        assert_eq!(set(2, renamed.clone()).await.0, StatusCode::OK);
+        assert_eq!(ada.get(&path).await.1["fields"][&severity], high);
+        renamed[1]["kind"] = json!("text");
+        assert_eq!(set(3, renamed.clone()).await.0, StatusCode::BAD_REQUEST);
+
+        // Removing one removes its values, and leaves the others.
+        renamed[1]["kind"] = json!("date");
+        renamed.as_array_mut().unwrap().remove(0);
+        assert_eq!(set(3, renamed).await.0, StatusCode::OK);
+        let left = json!({ &due: "2027-02-01", &customer: "Ann" });
+        assert_eq!(ada.get(&path).await.1["fields"], left);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn old_databases_are_upgraded() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        for state in ["todo", "doing", "review", "done"] {
+            ada.item(json!({ "type": "task", "title": state, "state": state })).await;
+        }
+        // Takes away what the first version did not have.
+        let raw = |name: &'static str| match name {
+            "projects" => guest.db.projects().clone_with_type::<Document>(),
+            _ => guest.db.items().clone_with_type::<Document>(),
+        };
+        let old = doc! { "$unset": { "states": "", "fields": "", "work_days": "", "rev": "" } };
+        raw("projects").update_many(doc! {}, old).await.unwrap();
+        let old = doc! { "$unset": { "category": "", "fields": "" } };
+        raw("items").update_many(doc! {}, old).await.unwrap();
+
+        // Twice, as a second start must change nothing.
+        for _ in 0..2 {
+            slipway::workflow::upgrade(&guest.db).await.unwrap();
+            let (status, project) = ada.get("/orgs/acme/projects/WEB").await;
+            assert_eq!(status, StatusCode::OK, "{project}");
+            assert_eq!(project["states"].as_array().unwrap().len(), 4);
+            assert_eq!((&project["rev"], &project["work_days"]), (&json!(1), &json!([1, 2, 3, 4, 5])));
+            assert_eq!(ada.order("?state=done").await, [4]);
+            let finished = json!({ "conditions": [{ "field": "category", "test": "is", "values": ["done"] }] });
+            assert_eq!(ada.search(finished, 50).await, [4]);
+            let open = json!({ "conditions": [{ "field": "category", "test": "is_not", "values": ["done"] }] });
+            assert_eq!(ada.search(open, 50).await, [1, 2, 3]);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn searching_with_conditions() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let fields = json!([{ "id": "new-1", "name": "Due", "kind": "date" }, { "id": "new-2", "name": "Cost", "kind": "number" }]);
+        let (_, project) = ada.put(&format!("{base}/fields"), json!({ "rev": 1, "fields": fields })).await;
+        let due = project["fields"][0]["id"].as_str().unwrap().to_owned();
+        let cost = project["fields"][1]["id"].as_str().unwrap().to_owned();
+        let sprint = json!({ "name": "Now", "start": today(-1), "end": today(1) });
+        let sprint = ada.post(&format!("{base}/sprints"), sprint).await.1["id"].clone();
+        let me = ada.id().await;
+        ada.item(json!({ "type": "bug", "title": "Login (50%) fails", "priority": 1, "points": 3, "tags": ["Web"], "assignee_id": me, "fields": { &due: today(2), &cost: 5 } })).await;
+        ada.item(json!({ "type": "task", "title": "Write docs", "points": 1, "sprint_id": sprint, "fields": { &due: today(-3), &cost: 1 } })).await;
+        ada.item(json!({ "type": "story", "title": "login page", "priority": 2, "state": "done", "fields": { &cost: 5 } })).await;
+        ada.item(json!({ "type": "task", "title": "Paint", "tags": ["home", "web"] })).await;
+
+        let c = |field: &str, test: &str, values: Value| json!({ "field": field, "test": test, "values": values });
+        let due_field = format!("field:{due}");
+        let cost_field = format!("field:{cost}");
+        for (condition, expected) in [
+            (c("title", "contains", json!(["LOGIN"])), vec![1, 3]),
+            (c("title", "contains", json!(["(50%)"])), vec![1]),
+            (c("title", "contains", json!([".*"])), vec![]),
+            (c("title", "is", json!(["paint"])), vec![4]),
+            (c("title", "not_contains", json!(["login"])), vec![2, 4]),
+            (c("type", "is", json!(["bug", "story"])), vec![1, 3]),
+            (c("state", "is_not", json!(["done"])), vec![1, 2, 4]),
+            (c("priority", "max", json!([2])), vec![1, 3]),
+            (c("points", "min", json!([2])), vec![1]),
+            (c("points", "empty", json!([])), vec![3, 4]),
+            (c("points", "is", json!([1, 3])), vec![1, 2]),
+            (c("assignee", "is", json!(["@me"])), vec![1]),
+            (c("assignee", "is", json!([null])), vec![2, 3, 4]),
+            (c("assignee", "is_not", json!(["@me"])), vec![2, 3, 4]),
+            (c("sprint", "is", json!(["@current"])), vec![2]),
+            (c("sprint", "empty", json!([])), vec![1, 3, 4]),
+            (c("tags", "is", json!(["WEB"])), vec![1, 4]),
+            (c("tags", "empty", json!([])), vec![2, 3]),
+            (c("tags", "not_empty", json!([])), vec![1, 4]),
+            (c("created", "within", json!([1])), vec![1, 2, 3, 4]),
+            (c("created", "max", json!([today(-1)])), vec![]),
+            (c("created", "is", json!(["@today"])), vec![1, 2, 3, 4]),
+            (c(&due_field, "within", json!([7])), vec![1]),
+            (c(&due_field, "max", json!(["@today"])), vec![2]),
+            (c(&due_field, "empty", json!([])), vec![3, 4]),
+            (c(&cost_field, "is", json!([5])), vec![1, 3]),
+        ] {
+            let found = ada.search(json!({ "conditions": [condition] }), 50).await;
+            assert_eq!(found, expected, "{condition}");
+        }
+        let two = json!([c("type", "is", json!(["task"])), c("tags", "is", json!(["web"]))]);
+        assert_eq!(ada.search(json!({ "match": "all", "conditions": two }), 50).await, [4]);
+        assert_eq!(ada.search(json!({ "match": "any", "conditions": two }), 50).await, [1, 2, 4]);
+
+        // Every order, one item to a page, so that each step crosses equal and empty values.
+        for (field, up, down) in [
+            ("rank", [1, 2, 3, 4], [4, 3, 2, 1]),
+            ("priority", [1, 3, 2, 4], [2, 4, 3, 1]),
+            ("points", [3, 4, 2, 1], [1, 2, 3, 4]),
+            ("created", [1, 2, 3, 4], [4, 3, 2, 1]),
+            (cost_field.as_str(), [4, 2, 1, 3], [1, 3, 2, 4]),
+            (due_field.as_str(), [3, 4, 2, 1], [1, 2, 3, 4]),
+        ] {
+            for (descending, expected) in [(false, up), (true, down)] {
+                let sort = json!({ "field": field, "descending": descending });
+                for limit in [1, 2, 50] {
+                    let found = ada.search(json!({ "sort": sort }), limit).await;
+                    assert_eq!(found, expected, "{field} descending={descending} by {limit}");
+                }
+            }
+        }
+
+        // Nothing a caller sends can become an operator or reach another project.
+        let run = |body: Value| {
+            let ada = ada.clone();
+            async move { ada.post(&format!("{base}/search"), body).await.0 }
+        };
+        let when = today(0);
+        for definition in [
+            json!({ "conditions": [c("project_id", "is", json!(["x"]))] }),
+            json!({ "conditions": [c("$where", "is", json!(["1"]))] }),
+            json!({ "conditions": [c("field:title", "is", json!(["1"]))] }),
+            json!({ "conditions": [c("state", "is", json!([{ "$ne": null }]))] }),
+            json!({ "conditions": [c("points", "contains", json!([1]))] }),
+            json!({ "conditions": [c("points", "is", json!([]))] }),
+            json!({ "conditions": [c("created", "min", json!(["soon"]))] }),
+            json!({ "sort": { "field": "assignee" } }),
+        ] {
+            let status = run(json!({ "definition": definition, "today": when })).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{definition}");
+        }
+        for after in ["nonsense", "[{\"$gt\":1},1]", "[[1],1]"] {
+            let status = run(json!({ "definition": {}, "today": when, "after": after })).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{after}");
+        }
+        let created = json!({ "conditions": [c("created", "is", json!(["@today"]))] });
+        let status = run(json!({ "definition": created, "today": when, "tz": "Mars/Base" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        // Counting by a field.
+        let by = |by: &str| {
+            let (ada, body) = (ada.clone(), json!({ "definition": {}, "today": when, "by": by }));
+            async move { ada.post(&format!("{base}/breakdown"), body).await }
+        };
+        let (_, groups) = by("type").await;
+        assert_eq!(groups[0], json!({ "value": "task", "items": 2, "points": 1.0 }));
+        let (_, groups) = by("assignee").await;
+        assert_eq!(groups[0], json!({ "value": null, "items": 3, "points": 1.0 }));
+        assert_eq!(groups[1]["value"], me);
+        let (_, groups) = by("tags").await;
+        assert_eq!(groups[0], json!({ "value": null, "items": 2, "points": 1.0 }));
+        assert_eq!(by("title").await.0, StatusCode::BAD_REQUEST);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn saved_queries_and_dashboards() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let (bob, cy) = (guest.sign_up("Bob").await, guest.sign_up("Cy").await);
+        for (person, role) in [(&bob, "member"), (&cy, "viewer")] {
+            ada.bring_in(person, "acme", "member").await;
+            let add = json!({ "user_id": person.id().await, "role": role });
+            ada.post(&format!("{base}/members"), add).await;
+        }
+        let queries = format!("{base}/queries");
+        let body = |name: &str, shared: bool| json!({ "name": name, "shared": shared, "definition": { "conditions": [] } });
+        let (status, private) = bob.post(&queries, body("Mine", false)).await;
+        assert_eq!(status, StatusCode::CREATED, "{private}");
+        let (_, shared) = bob.post(&queries, body("Ours", true)).await;
+        let path = |query: &Value| format!("{queries}/{}", query["id"].as_str().unwrap());
+
+        // Others see only what is shared; an admin may tidy that up, others may not.
+        let names = |who: &Client| {
+            let who = who.clone();
+            let queries = queries.clone();
+            async move {
+                let (_, all) = who.get(&queries).await;
+                all.as_array().unwrap().iter().map(|q| q["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(names(&bob).await, ["Mine", "Ours"]);
+        assert_eq!(names(&cy).await, ["Ours"]);
+        assert_eq!(cy.put(&path(&shared), body("X", true)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(ada.put(&path(&private), body("X", true)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(ada.put(&path(&shared), body("Everyone's", true)).await.0, StatusCode::OK);
+        // Viewers may keep their own, but not share.
+        assert_eq!(cy.post(&queries, body("Cy's", true)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(cy.post(&queries, body("Cy's", false)).await.0, StatusCode::CREATED);
+        let wrong = json!({ "name": "Bad", "definition": { "conditions": [{ "field": "no", "test": "is", "values": [1] }] } });
+        assert_eq!(bob.post(&queries, wrong).await.0, StatusCode::BAD_REQUEST);
+
+        let dashboards = format!("{base}/dashboards");
+        let widget = json!({ "id": "new-1", "kind": "breakdown", "title": "By state", "by": "state", "query_id": shared["id"] });
+        let (status, board) = bob.post(&dashboards, json!({ "name": "Team", "widgets": [widget] })).await;
+        assert_eq!(status, StatusCode::CREATED, "{board}");
+        assert_eq!(cy.get(&dashboards).await.1[0]["name"], "Team");
+        assert_eq!(cy.post(&dashboards, json!({ "name": "Cy" })).await.0, StatusCode::FORBIDDEN);
+        let one = format!("{dashboards}/{}", board["id"].as_str().unwrap());
+        let change = |rev: i64, name: &str| json!({ "name": name, "rev": rev, "widgets": board["widgets"] });
+        let (status, second) = ada.put(&one, change(1, "Crew")).await;
+        assert_eq!((status, &second["rev"]), (StatusCode::OK, &json!(2)));
+        assert_eq!(second["widgets"][0]["id"], board["widgets"][0]["id"]);
+        assert_eq!(bob.put(&one, change(1, "Late")).await.0, StatusCode::CONFLICT);
+        let no_field = json!({ "name": "X", "rev": 2, "widgets": [{ "id": "", "kind": "breakdown", "title": "T" }] });
+        assert_eq!(bob.put(&one, no_field).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(bob.delete(&one).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(ada.get(&dashboards).await.1, json!([]));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn capacity_and_velocity() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let me = ada.id().await;
+        let mut ids = Vec::new();
+        for (name, start, end) in [("Past", -20, -10), ("Now", 0, 9), ("Next", 10, 19)] {
+            let body = json!({ "name": name, "start": today(start), "end": today(end) });
+            ids.push(ada.post(&format!("{base}/sprints"), body).await.1["id"].as_str().unwrap().to_owned());
+        }
+        let new = |points: i32, sprint: &str, who: Value| {
+            json!({ "type": "task", "title": "T", "points": points, "sprint_id": sprint, "assignee_id": who })
+        };
+        let a = ada.item(new(5, &ids[1], json!(me))).await;
+        ada.item(new(3, &ids[1], Value::Null)).await;
+        ada.item(new(8, &ids[0], Value::Null)).await;
+        ada.edit(a, json!({ "state": "done" })).await;
+
+        let path = format!("{base}/sprints/{}/capacity", ids[1]);
+        let person = |id: &str, per_day: f64| json!({ "people": [{ "user_id": id, "per_day": per_day, "days_off": [today(3), today(3)] }] });
+        assert_eq!(ada.put(&path, person(&me, 101.0)).await.0, StatusCode::BAD_REQUEST);
+        let stranger = guest.sign_up("Eve").await.id().await;
+        assert_eq!(ada.put(&path, person(&stranger, 1.0)).await.0, StatusCode::BAD_REQUEST);
+        let (status, page) = ada.put(&path, person(&me, 1.5)).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["people"], json!([{ "user_id": me, "per_day": 1.5, "days_off": [today(3)] }]));
+        let load = page["load"].as_array().unwrap();
+        let mine = load.iter().find(|l| l["user_id"] == json!(me)).unwrap();
+        assert_eq!((&mine["points"], &mine["done_points"]), (&json!(5.0), &json!(5.0)));
+        let open = load.iter().find(|l| l["user_id"].is_null()).unwrap();
+        assert_eq!((&open["points"], &open["done_points"]), (&json!(3.0), &json!(0.0)));
+
+        // Editing the sprint itself leaves its capacity alone.
+        let edit = json!({ "name": "Renamed", "start": today(0), "end": today(9) });
+        assert_eq!(ada.patch(&format!("{base}/sprints/{}", ids[1]), edit).await.0, StatusCode::OK);
+        assert_eq!(ada.get(&path).await.1["people"][0]["per_day"], 1.5);
+
+        // Work added to a sprint after it ended was neither planned nor done in it, and a
+        // sprint still to come is left out.
+        let (_, sprints) = ada.get(&format!("{base}/sprints/velocity?today={}", today(0))).await;
+        let rows: Vec<_> = sprints
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (s["name"].as_str().unwrap(), s["planned_points"].as_f64().unwrap(), s["done_points"].as_f64().unwrap()))
+            .collect();
+        assert_eq!(rows, [("Past", 0.0, 0.0), ("Renamed", 8.0, 5.0)]);
+
+        let week = ada.patch(base, json!({ "work_days": [7, 1, 1] })).await;
+        assert_eq!(week.1["work_days"], json!([1, 7]));
+        assert_eq!(ada.patch(base, json!({ "work_days": [] })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ada.patch(base, json!({ "work_days": [8] })).await.0, StatusCode::BAD_REQUEST);
     })
     .await;
 }

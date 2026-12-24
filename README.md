@@ -1,7 +1,8 @@
 # Slipway
 
-A project management tool for one team or many separate organisations: boards, backlogs, sprints
-with burndown charts, notifications and file attachments now, with code, pipelines and docs
+A project management tool for one team or many separate organisations: boards with your own
+workflow and fields, backlogs, sprints with burndown, velocity and capacity, saved queries,
+dashboards, notifications and file attachments now, with code, pipelines and docs
 planned. Changes by others appear on screen as they happen. See [docs/PLAN.md](docs/PLAN.md) for the design and what comes next.
 
 ## Run it
@@ -51,6 +52,11 @@ the interface show at once.
 | Rust lint and format | `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` |
 | Interface types and build | `npm run build` in `web/` |
 | Interface lint and tests | `npm run lint` and `npm test` in `web/` |
+
+## Updating
+
+The server upgrades an existing database by itself when it starts. Back it up first, for
+example with `mongodump --db slipway`, because an older version cannot read an upgraded one.
 
 ## Organisations and plans
 

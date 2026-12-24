@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { DayChange } from "./api";
+import type { DayChange, FieldDef, Item, SprintResult, StateDef } from "./api";
 import { burndown, ticks } from "./burndown";
+import { averageVelocity, capacityOf, workingDays } from "./capacity";
+import { withChanges } from "./lists";
 import { affected } from "./live";
 import { mentionAt, mentionedIn, splitMentions } from "./mentions";
+import { NOT_FINISHED, columnsOf, runnable, sortsOf } from "./queries";
 import { formatSize } from "./sizes";
+import { canMove } from "./states";
 
 const change = (day: string, points: number, done_points = 0): DayChange => ({ day, points, done_points, items: 0, done_items: 0 });
 
@@ -62,4 +66,56 @@ describe("live notes", () => {
 
 it("writes sizes the way people read them", () => {
   expect([0, 840, 1536, 25 * 1024 ** 2, 20 * 1024 ** 3].map(formatSize)).toEqual(["0 B", "840 B", "1.5 KB", "25 MB", "20 GB"]);
+});
+
+describe("planning", () => {
+  it("counts working days, and days off only when they are working days", () => {
+    // Monday 4 to Sunday 17 January 2027.
+    const days = workingDays({ start: "2027-01-04", end: "2027-01-17" }, [1, 2, 3, 4, 5]);
+    expect(days).toHaveLength(10);
+    expect(days.at(-1)).toBe("2027-01-15");
+    expect(workingDays({ start: "2027-01-04", end: "2027-01-10" }, [7])).toEqual(["2027-01-10"]);
+    expect(capacityOf({ per_day: 1.5, days_off: ["2027-01-05", "2027-01-09"] }, days)).toBe(13.5);
+    expect(capacityOf(undefined, days)).toBe(0);
+  });
+
+  it("averages the last three sprints that have ended", () => {
+    const sprint = (end: string, done_points: number) => ({ end, done_points }) as SprintResult;
+    const sprints = [sprint("2027-01-01", 100), sprint("2027-01-10", 6), sprint("2027-01-20", 9), sprint("2027-01-30", 12), sprint("2027-02-10", 1)];
+    expect(averageVelocity(sprints, "2027-02-05", "points")).toBe(9);
+    expect(averageVelocity(sprints, "2026-01-01", "points")).toBeNull();
+  });
+});
+
+describe("workflows and fields", () => {
+  const states = [{ id: "a", next: ["b"] }, { id: "b", next: [] }, { id: "c", next: [] }] as unknown as StateDef[];
+
+  it("allows only the moves a workflow has", () => {
+    expect([canMove(states, "a", "b"), canMove(states, "a", "c"), canMove(states, "a", "a"), canMove(states, "b", "c")]).toEqual([true, false, true, true]);
+    // An item in a state that is gone must not be stuck.
+    expect(canMove(states, "gone", "c")).toBe(true);
+  });
+
+  it("changes only the fields an edit names", () => {
+    const item = { title: "T", fields: { a: 1, b: "x" } } as unknown as Item;
+    expect(withChanges(item, { fields: { b: null, c: "y" } })).toEqual({ title: "T", fields: { a: 1, c: "y" } });
+    expect(withChanges(item, { title: "U" })).toEqual({ title: "U", fields: { a: 1, b: "x" } });
+  });
+
+  it("leaves out conditions that are unfinished or about removed fields", () => {
+    const project = { fields: [{ id: "f1", name: "Cost", kind: "number" }] as unknown as FieldDef[] };
+    const definition = {
+      match: "all" as const, sort: { field: "field:gone", descending: true },
+      conditions: [
+        { field: "title", test: "contains" as const, values: [""] }, { field: "points", test: "empty" as const, values: [] },
+        { field: "field:f1", test: "min" as const, values: [0] }, { field: "field:gone", test: "is" as const, values: [1] }, { field: "assignee", test: "is" as const, values: [null] },
+      ],
+    };
+    const ready = runnable(definition, project);
+    expect(ready.conditions.map((c) => c.field)).toEqual(["points", "field:f1", "assignee"]);
+    expect(ready.sort).toBeNull();
+    expect(runnable(NOT_FINISHED, project)).toEqual(NOT_FINISHED);
+    expect(columnsOf(project).at(-1)).toEqual({ id: "field:f1", label: "Cost", type: "number" });
+    expect(sortsOf(project).map((s) => s.id)).toContain("field:f1");
+  });
 });

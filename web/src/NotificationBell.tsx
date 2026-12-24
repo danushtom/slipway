@@ -12,7 +12,8 @@ import { formatAgo, formatMoment } from "./dates";
 import { CommentSkeletons, LoadMore } from "./loading";
 import { cn } from "./lib/utils";
 import { changeNow } from "./pending";
-import { Count, ErrorText, Person, itemName, stateLabel } from "./ui";
+import { Count, ErrorText, Person, itemName } from "./ui";
+import { stateName } from "./states";
 
 type Pages = InfiniteData<NotificationPage, string | null>;
 
@@ -21,7 +22,7 @@ function what({ reason, detail }: Notification) {
     case "assigned": return "assigned this to you";
     case "mentioned": return "mentioned you";
     case "commented": return "commented";
-    case "moved": return `moved this to ${stateLabel(detail ?? "")}`;
+    case "moved": return `moved this to ${stateName(detail ?? "")}`;
   }
 }
 

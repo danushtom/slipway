@@ -1,10 +1,10 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
-import { useOutletContext } from "react-router";
+import { createContext, useContext } from "react";
 import { toast } from "sonner";
 import { api } from "./api";
-import type { Beside, Comment, Filters, Item, ItemDetail, ItemFields, ItemState, Page, Project, ProjectPath, Sprint, User } from "./api";
-import { applyEdit, flatten, insertByRank, insertItem, matches, removeItem } from "./lists";
+import type { Beside, Comment, Filters, Item, ItemDetail, ItemFields, Page, Project, ProjectPath, Sprint, User } from "./api";
+import { applyEdit, flatten, insertByRank, insertItem, matches, removeItem, withChanges } from "./lists";
 import type { ItemPages } from "./lists";
 import { changeNow, pendingId, pendingNumber, settle } from "./pending";
 import { itemName } from "./ui";
@@ -22,7 +22,15 @@ export interface ProjectContext {
   newItem: (defaults?: Partial<ItemFields>) => void;
 }
 
-export const useProject = () => useOutletContext<ProjectContext>();
+const Context = createContext<ProjectContext | null>(null);
+export const ProjectProvider = Context;
+
+/** The open project. Works anywhere inside its pages, the item panel included. */
+export function useProject() {
+  const context = useContext(Context);
+  if (!context) throw new Error("useProject needs an open project around it");
+  return context;
+}
 
 // ---- Reading ----
 
@@ -64,7 +72,7 @@ export function useSprintProgress(key: ProjectPath) {
 
 /** Refreshes everything that is worked out from a project's items. */
 export function refreshLists(client: QueryClient, key: ProjectPath) {
-  for (const name of ["items", "item-search", "sprint-progress", "burndown"]) client.invalidateQueries({ queryKey: [name, key] });
+  for (const name of ["items", "item-search", "sprint-progress", "burndown", "search", "breakdown", "capacity", "velocity"]) client.invalidateQueries({ queryKey: [name, key] });
 }
 
 // ---- Changing ----
@@ -110,7 +118,7 @@ export function useCreateItem(key: ProjectPath) {
       await client.cancelQueries({ queryKey: ["items", key] });
       const number = pendingNumber();
       const item: Item = {
-        number, type: body.type, title: body.title.trim(), state: body.state ?? "todo", priority: body.priority ?? 3,
+        number, type: body.type, title: body.title.trim(), state: body.state ?? client.getQueryData<Project>(["project", key])?.states[0]?.id ?? "", fields: {}, priority: body.priority ?? 3,
         points: body.points ?? null, assignee_id: body.assignee_id ?? null, parent: body.parent ?? null,
         sprint_id: body.sprint_id ?? null, tags: body.tags ?? [], rank: Number.MAX_VALUE, rev: 0, attachment_count: 0,
         created_at: "", updated_at: "", child_count: 0,
@@ -153,9 +161,9 @@ export function useUpdateItem(key: ProjectPath) {
       const undo = await saveItems(client, key, number);
       const item = loadedItem(client, key, number);
       client.setQueryData<ItemDetail>(["item", key, number], (old) =>
-        old && { ...old, ...changes, parent_item: "parent" in changes ? (parentItem ?? null) : old.parent_item },
+        old && { ...withChanges(old, changes), parent_item: "parent" in changes ? (parentItem ?? null) : old.parent_item },
       );
-      if (item) changeLists(client, key, (pages, filters) => applyEdit(pages, { ...item, ...changes }, filters));
+      if (item) changeLists(client, key, (pages, filters) => applyEdit(pages, withChanges(item, changes), filters));
       return undo;
     },
     onSuccess: (item) => {
@@ -180,7 +188,7 @@ export function useUpdateItem(key: ProjectPath) {
 
 interface Move extends Beside {
   item: Item;
-  state: ItemState;
+  state: string;
   /** Filters of the list the item leaves and of the list it joins; often the same one. */
   from: Filters;
   to: Filters;

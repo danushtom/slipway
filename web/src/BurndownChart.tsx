@@ -1,28 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import type { PointerEvent } from "react";
 import { api } from "./api";
 import type { ProjectPath, Sprint } from "./api";
 import { burndown, ticks } from "./burndown";
+import { TEAL as LINE, UnitToggle, round, timeZone, useWidth } from "./charts";
 import type { BurndownDay, Unit } from "./burndown";
-import { Button } from "./components/ui/button";
 import { Skeleton } from "./components/ui/skeleton";
 import { formatDay, parseDay } from "./dates";
 import { useToday } from "./hooks";
 import { Loading } from "./loading";
-import { cn } from "./lib/utils";
 import { ErrorText } from "./ui";
 
 const HEIGHT = 260;
 const MARGIN = { top: 16, right: 52, bottom: 28, left: 36 };
-/** One step brighter than the accent, which is too grey for a thin line. */
-const LINE = "#0d9488";
-
-const round = (value: number) => Number(value.toFixed(1));
 
 export function Burndown({ path, sprint }: { path: ProjectPath; sprint: Sprint }) {
   const today = useToday();
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zone = timeZone();
   const [chosen, setUnit] = useState<Unit | null>(null);
   const changes = useQuery({
     queryKey: ["burndown", path, sprint.id, zone],
@@ -45,11 +40,7 @@ export function Burndown({ path, sprint }: { path: ProjectPath; sprint: Sprint }
           <li className="flex items-center gap-1.5"><svg width="16" height="8" aria-hidden="true"><path d="M0 4h16" stroke={LINE} strokeWidth="2" /></svg>Left</li>
           <li className="flex items-center gap-1.5"><svg width="16" height="8" aria-hidden="true"><path d="M0 4h16" stroke="currentColor" strokeWidth="1.5" strokeDasharray="6 4" /></svg>Ideal pace</li>
         </ul>
-        <div role="group" aria-label="Count by" className="ml-auto flex rounded-full border p-0.5">
-          {(["points", "items"] as const).map((u) => (
-            <Button key={u} variant="ghost" size="xs" aria-pressed={u === unit} className={cn("capitalize", u === unit && "bg-muted")} onClick={() => setUnit(u)}>{u}</Button>
-          ))}
-        </div>
+        <UnitToggle unit={unit} onChange={setUnit} />
       </div>
       <Chart days={days} unit={unit} />
       <details className="text-muted-foreground">
@@ -68,14 +59,8 @@ export function Burndown({ path, sprint }: { path: ProjectPath; sprint: Sprint }
 }
 
 function Chart({ days, unit }: { days: BurndownDay[]; unit: Unit }) {
-  const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(0);
+  const { ref: box, width } = useWidth();
   const [active, setActive] = useState<number | null>(null);
-  useEffect(() => {
-    const observer = new ResizeObserver(([entry]) => setWidth(entry!.contentRect.width));
-    observer.observe(box.current!);
-    return () => observer.disconnect();
-  }, []);
 
   const known = days.filter((d) => d.left !== null);
   const scale = ticks(Math.max(...days.map((d) => Math.max(d.left ?? 0, d.ideal))));

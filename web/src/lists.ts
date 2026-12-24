@@ -1,5 +1,5 @@
 import type { InfiniteData } from "@tanstack/react-query";
-import type { Beside, Filters, Item, ItemPage } from "./api";
+import type { Beside, Filters, Item, ItemFields, ItemPage } from "./api";
 
 export type ItemPages = InfiniteData<ItemPage, string | null>;
 
@@ -8,6 +8,13 @@ export function flatten(data: ItemPages | undefined): Item[] {
   const items = new Map<number, Item>();
   for (const page of data?.pages ?? []) for (const item of page.items) items.set(item.number, item);
   return [...items.values()];
+}
+
+/** An item as it will look after an edit. */
+export function withChanges<T extends Item>(item: T, changes: Partial<ItemFields>): T {
+  const { fields, ...rest } = changes;
+  const own = Object.entries({ ...item.fields, ...fields }).filter(([, value]) => value !== null);
+  return { ...item, ...rest, fields: Object.fromEntries(own) as Item["fields"] };
 }
 
 /** Whether a list with these filters should show the item. Mirrors the server's rules. */

@@ -1,5 +1,6 @@
 mod accounts;
 mod attachments;
+mod dashboards;
 mod discussion;
 mod events;
 mod invitations;
@@ -7,9 +8,12 @@ mod items;
 mod notifications;
 mod orgs;
 mod photos;
+mod planning;
 mod projects;
+mod queries;
 mod ranking;
 mod sprints;
+mod workflow;
 
 use std::time::Duration;
 
@@ -97,6 +101,43 @@ pub fn router() -> Router<AppState> {
             get(projects::show)
                 .patch(projects::update)
                 .delete(projects::remove),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/sprints/velocity",
+            get(planning::velocity),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/sprints/{id}/capacity",
+            get(planning::capacity).put(planning::set_capacity),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/queries",
+            get(queries::list).post(queries::create),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/queries/{id}",
+            put(queries::update).delete(queries::remove),
+        )
+        .route("/orgs/{org}/projects/{key}/search", post(queries::run))
+        .route(
+            "/orgs/{org}/projects/{key}/breakdown",
+            post(queries::breakdown),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/dashboards",
+            get(dashboards::list).post(dashboards::create),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/dashboards/{id}",
+            put(dashboards::update).delete(dashboards::remove),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/states",
+            put(workflow::set_states),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/fields",
+            put(workflow::set_fields),
         )
         .route(
             "/orgs/{org}/projects/{key}/members",
@@ -206,4 +247,26 @@ fn object_id(value: &str, label: &str) -> ApiResult<ObjectId> {
 
 fn iso(time: DateTime) -> String {
     time.try_to_rfc3339_string().unwrap_or_default()
+}
+
+/// Makes text match only itself in a search pattern.
+pub fn escape_regex(input: &str) -> String {
+    let mut escaped = String::with_capacity(input.len());
+    for c in input.chars() {
+        if c.is_ascii_punctuation() {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
+}
+
+/// A time zone comes from outside, so one MongoDB does not know is a mistake in the request.
+fn zone_error(error: mongodb::error::Error) -> ApiError {
+    match &*error.kind {
+        mongodb::error::ErrorKind::Command(c) if c.code == 40485 => {
+            bad("That time zone is not known.")
+        }
+        _ => error.into(),
+    }
 }

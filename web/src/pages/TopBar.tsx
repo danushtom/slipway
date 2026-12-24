@@ -50,7 +50,7 @@ export function TopBar({ me, org, children }: { me: User; org?: string; children
   const [editing, setEditing] = useState(false);
   const signOut = useSignOut();
   return (
-    <header className="flex min-h-12 flex-wrap items-center gap-x-4 border-b px-4 text-sm max-sm:gap-x-2">
+    <header className="flex min-h-12 flex-wrap items-center gap-x-4 border-b px-4 text-sm max-lg:gap-x-3 max-sm:gap-x-2">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:shadow-md">Skip to content</a>
       <Link to="/" aria-label="Slipway, home" className="flex h-12 items-center gap-2 font-semibold">
         <img src="/mark.svg" alt="" className="size-5" /> <span className={org && "max-md:hidden"}>Slipway</span>

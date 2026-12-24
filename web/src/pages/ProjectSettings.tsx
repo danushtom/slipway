@@ -8,9 +8,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { api, splitPath } from "../api";
 import type { Project, ProjectSummary } from "../api";
 import { useProject } from "../data";
+import { FieldsEditor } from "../FieldsEditor";
+import { WorkflowEditor } from "../WorkflowEditor";
 import { useTitle } from "../hooks";
 import { changeNow } from "../pending";
 import { ConfirmButton, Field, PageHead } from "../ui";
+
+/** 1 January 2024 was a Monday. */
+const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 
 export function ProjectSettings() {
   const { project, path } = useProject();
@@ -18,7 +23,7 @@ export function ProjectSettings() {
   const client = useQueryClient();
   const navigate = useNavigate();
   const save = useMutation({
-    mutationFn: (body: { name: string; description: string }) => api.updateProject(path, body),
+    mutationFn: (body: { name?: string; description?: string; work_days?: number[] }) => api.updateProject(path, body),
     onMutate: (body) => changeNow<Project>(client, ["project", path], (old) => ({ ...old, ...body })),
     onSuccess: () => {
       client.invalidateQueries({ queryKey: ["projects", org] });
@@ -64,6 +69,25 @@ export function ProjectSettings() {
         <Field label="Description (optional)"><Textarea name="description" defaultValue={project.description} rows={3} maxLength={500} /></Field>
         <Button type="submit" variant="outline" className="justify-self-start">Save changes</Button>
       </form>
+      <section className="mt-10 border-t pt-6">
+        <h2 className="text-base font-medium">Working days</h2>
+        <p className="mb-3 text-muted-foreground">Capacity counts only these days.</p>
+        <div role="group" aria-label="Working days" className="flex flex-wrap gap-1.5">
+          {[1, 2, 3, 4, 5, 6, 7].map((day) => {
+            const on = project.work_days.includes(day);
+            return (
+              <Button
+                key={day} variant={on ? "default" : "outline"} size="sm" aria-pressed={on} disabled={on && project.work_days.length === 1}
+                onClick={() => save.mutate({ work_days: on ? project.work_days.filter((d) => d !== day) : [...project.work_days, day].sort() })}
+              >
+                {weekday.format(new Date(2024, 0, day))}
+              </Button>
+            );
+          })}
+        </div>
+      </section>
+      <div className="mt-10 border-t pt-6"><WorkflowEditor /></div>
+      <div className="mt-10 border-t pt-6"><FieldsEditor /></div>
       <section className="mt-10 grid justify-items-start gap-2 border-t pt-6">
         <h2 className="text-base font-medium">Delete project</h2>
         <p className="text-muted-foreground">Deletes every item, sprint and comment in {project.name} for everyone.</p>

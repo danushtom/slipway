@@ -3,18 +3,20 @@ import { useState } from "react";
 import type { DragEvent } from "react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import type { Beside, Filters, Item, ItemState } from "../api";
+import type { Beside, Filters, Item, StateDef } from "../api";
 import { useItems, useMoveItem, useProject } from "../data";
 import { useGlide, useTitle } from "../hooks";
 import { flatten } from "../lists";
 import { CardSkeletons, LoadMore } from "../loading";
 import { MoveMenu } from "../MoveMenu";
 import { isPending, stableKey } from "../pending";
-import { Count, ErrorText, KindIcon, PRIORITIES, Person, PriorityIcon, STATES, StateIcon, itemName, pointsLabel } from "../ui";
+import { Count, ErrorText, KindIcon, PRIORITIES, Person, PriorityIcon, itemName, pointsLabel } from "../ui";
+import { fieldsFor, showValue } from "../OwnFields";
+import { StateIcon, canMove } from "../states";
 import { FilterBar, ItemLink, useFilters } from "./FilterBar";
 
 interface Target {
-  state: ItemState;
+  state: string;
   /** Card the dragged one lands in front of; null means the end. */
   before: number | null;
 }
@@ -40,8 +42,8 @@ export function Board() {
     <>
       <h1 className="sr-only">Board</h1>
       <FilterBar />
-      <div className="grid min-h-80 flex-1 grid-cols-[repeat(4,minmax(15.5rem,1fr))] gap-3 overflow-x-auto">
-        {STATES.map((s) => (
+      <div className="grid min-h-80 flex-1 gap-3 overflow-x-auto" style={{ gridTemplateColumns: `repeat(${project.states.length}, minmax(15.5rem, 1fr))` }}>
+        {project.states.map((s) => (
           <Column
             key={s.id} column={s} filters={filters} dragging={dragging} target={target?.state === s.id ? target : null}
             onTarget={setTarget} onDragStart={setDragging} onDragEnd={() => { setDragging(null); setTarget(null); }}
@@ -53,7 +55,7 @@ export function Board() {
 }
 
 function Column(props: {
-  column: (typeof STATES)[number];
+  column: StateDef;
   filters: Filters;
   dragging: Item | null;
   target: Target | null;
@@ -61,7 +63,7 @@ function Column(props: {
   onDragStart: (item: Item) => void;
   onDragEnd: () => void;
 }) {
-  const { column: { id, label }, filters, dragging, target } = props;
+  const { column: { id, name: label, limit }, filters, dragging, target } = props;
   const { project, path, canEdit } = useProject();
   const query = useItems(path, { ...filters, state: id });
   const move = useMoveItem(path);
@@ -70,12 +72,16 @@ function Column(props: {
   const members = new Map(project.members.map((m) => [m.id, m]));
   const totals = query.data?.pages[0];
 
-  const moveTo = (item: Item, state: ItemState, beside: Beside) =>
+  const moveTo = (item: Item, state: string, beside: Beside) =>
     move.mutate({ item, state, ...beside, from: { ...filters, state: item.state }, to: { ...filters, state } });
+
+  // Columns the workflow doesn't allow turn the card away and fade while it is dragged.
+  const refused = !!dragging && !canMove(project.states, dragging.state, id);
+  const over = !!limit && (totals?.total ?? 0) > limit;
 
   /** Runs on dragenter as well as dragover: a quick drop can land between the two. */
   function accept(event: DragEvent<HTMLElement>) {
-    if (!dragging) return;
+    if (!dragging || refused) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
     const before = cardBelow(event.currentTarget, event.clientY, dragging.number);
@@ -83,7 +89,7 @@ function Column(props: {
   }
 
   function drop(event: DragEvent<HTMLElement>) {
-    if (!dragging) return;
+    if (!dragging || refused) return;
     event.preventDefault();
     const before = cardBelow(event.currentTarget, event.clientY, dragging.number);
     const at = cards.findIndex((c) => c.number === dragging.number);
@@ -98,13 +104,14 @@ function Column(props: {
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- MoveMenu does the same without dragging
     <section
       aria-label={label} aria-busy={query.isPending}
-      className={cn("flex min-h-0 flex-col rounded-xl border bg-muted/40 transition-[background-color,border-color,box-shadow] duration-200", target && "border-primary/50 bg-primary/5 shadow-inner")}
+      className={cn("flex min-h-0 flex-col rounded-xl border bg-muted/40 transition-[background-color,border-color,box-shadow] duration-200", target && "border-primary/50 bg-primary/5 shadow-inner", refused && "opacity-50")}
       onDragEnter={accept} onDragOver={accept} onDrop={drop}
     >
       <h2 className="flex items-center gap-2 px-3 py-2.5 text-sm font-medium">
-        <StateIcon state={id} />
+        <StateIcon state={props.column} />
         {label}
-        {totals && <Count value={totals.total} className="font-normal text-muted-foreground" />}
+        {totals && <Count value={limit ? `${totals.total} of ${limit}` : totals.total} className={cn("font-normal text-muted-foreground", over && "rounded-full bg-red-100 px-2 font-medium text-red-800")} />}
+        {over && <span className="sr-only">Over its limit</span>}
         {!!totals?.points && <Count value={pointsLabel(totals.points)} className="ml-auto font-normal text-muted-foreground" />}
       </h2>
       <div className="relative min-h-0 flex-1 overflow-y-auto px-2 pt-1 pb-3">
@@ -144,6 +151,10 @@ function Column(props: {
               )}
               <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2.5 text-xs text-muted-foreground empty:hidden">
                 {item.priority <= 2 && <span className={cn("inline-flex items-center gap-0.5 font-medium [&_svg]:size-3.5", PRIORITIES[item.priority - 1]?.color)}><PriorityIcon priority={item.priority} />{PRIORITIES[item.priority - 1]?.label}</span>}
+                {fieldsFor(project.fields, item).filter((f) => f.on_card).map((f) => {
+                  const value = showValue(f, item.fields[f.id]);
+                  return value && <Badge key={f.id} variant="secondary" className="font-normal">{f.name}: {value}</Badge>;
+                })}
                 {item.tags.map((t) => <Badge key={t} variant="outline" className="font-normal text-muted-foreground">{t}</Badge>)}
                 {item.points !== null && <span>{pointsLabel(item.points)}</span>}
                 {item.attachment_count > 0 && <span className="inline-flex items-center gap-0.5"><PaperclipIcon className="size-3" aria-hidden="true" />{item.attachment_count}<span className="sr-only"> files</span></span>}

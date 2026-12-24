@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "../api";
 import type { ItemFields, Kind, Project, ProjectPath, Sprint, User } from "../api";
-import { useCreateItem } from "../data";
+import { ProjectProvider, useCreateItem } from "../data";
 import type { NewItemFields, ProjectContext } from "../data";
 import { sortSprints } from "../dates";
 import { useToday } from "../hooks";
@@ -20,7 +20,7 @@ import { ItemPanel } from "./ItemPanel";
 import { useRememberOrg } from "./OrgShell";
 import { TopBar } from "./TopBar";
 
-const TABS: [string, string][] = [["board", "Board"], ["backlog", "Backlog"], ["sprints", "Sprints"], ["people", "People"]];
+const TABS: [string, string][] = [["board", "Board"], ["backlog", "Backlog"], ["sprints", "Sprints"], ["queries", "Queries"], ["dashboard", "Dashboard"], ["people", "People"]];
 
 let drafts = 0;
 
@@ -135,13 +135,14 @@ export function ProjectShell({ me }: { me: User }) {
   };
 
   return (
+    <ProjectProvider value={context}>
     <div className="flex h-dvh flex-col">
       <TopBar me={me} org={org}>
         <span className="flex min-w-0 items-center gap-2"><ProjectKey>{key}</ProjectKey><span className="truncate max-sm:sr-only">{project.data.name}</span></span>
         <TabNav label="Project" tabs={project.data.role === "admin" ? [...TABS, ["settings", "Settings"]] : TABS} />
       </TopBar>
       <div className="flex min-h-0 flex-1">
-        <main key={pathname} id="main" tabIndex={-1} className="relative flex animate-in duration-200 fade-in-0 slide-in-from-bottom-1 min-w-0 flex-1 flex-col overflow-auto p-4 outline-none"><Outlet context={context} /></main>
+        <main key={pathname} id="main" tabIndex={-1} className="relative flex animate-in duration-200 fade-in-0 slide-in-from-bottom-1 min-w-0 flex-1 flex-col overflow-auto p-4 outline-none"><Outlet /></main>
         {Number.isInteger(open) && open > 0 && (
           <ItemPanel key={`${path}-${open}`} number={open} context={context} onClose={closeItem} />
         )}
@@ -152,5 +153,6 @@ export function ProjectShell({ me }: { me: User }) {
         </Modal>
       )}
     </div>
+    </ProjectProvider>
   );
 }

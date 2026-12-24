@@ -13,7 +13,8 @@ import { LoadMore, RowSkeletons } from "../loading";
 import { MoveMenu } from "../MoveMenu";
 import { isPending, stableKey } from "../pending";
 import { SearchSelect, sprintOptions } from "../SearchSelect";
-import { Empty, ErrorText, KindIcon, Person, StateBadge, itemName } from "../ui";
+import { Empty, ErrorText, KindIcon, Person, itemName } from "../ui";
+import { StateBadge } from "../states";
 import { FilterBar, ItemLink, useFilters } from "./FilterBar";
 
 const COLUMNS = 7;
@@ -170,7 +171,7 @@ function Branch(props: {
                 {item.tags.map((t) => <Badge key={t} variant="outline" className="font-normal text-muted-foreground">{t}</Badge>)}
               </span>
             </TableCell>
-            <TableCell><StateBadge state={item.state} /></TableCell>
+            <TableCell><StateBadge id={item.state} /></TableCell>
             <TableCell>{item.assignee_id && <Person person={members.get(item.assignee_id) ?? null} />}</TableCell>
             <TableCell className="text-right tabular-nums">{item.points}</TableCell>
             <TableCell>

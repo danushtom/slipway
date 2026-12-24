@@ -8,7 +8,9 @@ pub mod live;
 pub mod models;
 pub mod notify;
 pub mod plans;
+pub mod query;
 pub mod routes;
+pub mod workflow;
 
 use std::sync::Arc;
 

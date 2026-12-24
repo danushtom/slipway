@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ApiError, api } from "../api";
-import type { Activity, Item, ItemDetail, ItemFields, ItemState, Kind, ProjectPath } from "../api";
+import type { Activity, Item, ItemDetail, ItemFields, Kind, ProjectPath } from "../api";
 import { Attachments } from "../Attachments";
 import { useActivity, useAddComment, useComments, useCreateItem, useDeleteItem, useFollow, useItems, useUpdateItem } from "../data";
 import type { ProjectContext } from "../data";
@@ -19,7 +19,9 @@ import { mentionedIn, splitMentions } from "../mentions";
 import { cn } from "@/lib/utils";
 import { isPending, stableKey } from "../pending";
 import { SearchSelect, kindOptions, memberOptions, priorityOptions, sprintOptions, stateOptions } from "../SearchSelect";
-import { ConfirmButton, ErrorText, Field, KINDS, KindIcon, PRIORITIES, Person, StateBadge, itemName, kindLabel, kindLevel, stateLabel } from "../ui";
+import { ConfirmButton, ErrorText, Field, KINDS, KindIcon, PRIORITIES, Person, itemName, kindLabel, kindLevel } from "../ui";
+import { OwnFields } from "../OwnFields";
+import { StateBadge, canMove, stateName } from "../states";
 
 interface PanelProps {
   number: number;
@@ -135,10 +137,11 @@ function Details({ item, context }: PartProps) {
   const set = (changes: Partial<ItemFields>) => update.mutate({ number: item.number, rev: item.rev, changes });
 
   return (
+    <>
     <fieldset className="grid min-w-0 grid-cols-2 gap-4" disabled={!canEdit}>
       <legend className="sr-only">Details</legend>
       <Field label="State">
-        <SearchSelect label="State" value={item.state} onChange={(state) => set({ state: state as ItemState })} options={stateOptions} />
+        <SearchSelect label="State" value={item.state} onChange={(state) => set({ state })} options={stateOptions(project.states.filter((s) => canMove(project.states, item.state, s.id)))} />
       </Field>
       <Field label="Assignee">
         <SearchSelect
@@ -181,6 +184,8 @@ function Details({ item, context }: PartProps) {
         />
       </Field>
     </fieldset>
+    <OwnFields item={item} fields={project.fields} canEdit={canEdit} onChange={(fields) => set({ fields })} />
+    </>
   );
 }
 
@@ -254,7 +259,7 @@ function ChildList({ item, context }: PartProps) {
           <li key={stableKey(c.number)} className={cn("flex items-center gap-2 px-3 py-2 transition-[background-color,opacity] hover:bg-muted/50", isPending(c.number) && "opacity-60")}>
             <KindIcon kind={c.type} />
             <button type="button" className="min-w-0 flex-1 text-left break-words hover:underline" disabled={isPending(c.number)} onClick={() => openItem(c.number)}>{c.title}</button>
-            <StateBadge state={c.state} />
+            <StateBadge id={c.state} />
           </li>
         ))}
       </ul>}
@@ -320,7 +325,7 @@ function describe({ field, from, to }: Activity["changes"][number]) {
   if (field === "attachment") return to ? `attached ${to}` : `removed the file ${from}`;
   const show = (value: string | null) => {
     if (value === null) return "none";
-    if (field === "state") return stateLabel(value);
+    if (field === "state") return stateName(value);
     if (field === "type") return kindLabel(value);
     if (field === "priority") return PRIORITIES[Number(value) - 1]?.label ?? value;
     return value;

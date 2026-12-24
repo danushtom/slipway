@@ -1,12 +1,11 @@
 import {
-  ArrowDownIcon, ArrowUpIcon, BookmarkIcon, BugIcon, CircleCheckIcon, CircleDashedIcon, EyeIcon, FlameIcon,
-  HammerIcon, MinusIcon, MountainIcon, PuzzleIcon, SquareCheckBigIcon,
+  ArrowDownIcon, ArrowUpIcon, BookmarkIcon, BugIcon, FlameIcon, MinusIcon, MountainIcon, PuzzleIcon, SquareCheckBigIcon,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { createContext, useContext, useState } from "react";
 import type { ReactNode } from "react";
 import { splitPath } from "./api";
-import type { ItemState, Kind, ProjectPath, User } from "./api";
+import type { Kind, ProjectPath, User } from "./api";
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
   AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger,
@@ -17,13 +16,6 @@ import { Button } from "./components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./components/ui/dialog";
 import { Input } from "./components/ui/input";
 import { cn } from "./lib/utils";
-
-export const STATES: { id: ItemState; label: string; icon: LucideIcon; color: string }[] = [
-  { id: "todo", label: "To do", icon: CircleDashedIcon, color: "text-neutral-500" },
-  { id: "doing", label: "In progress", icon: HammerIcon, color: "text-sky-600" },
-  { id: "review", label: "In review", icon: EyeIcon, color: "text-amber-600" },
-  { id: "done", label: "Done", icon: CircleCheckIcon, color: "text-emerald-600" },
-];
 
 export const KINDS: { id: Kind; label: string; level: number; icon: LucideIcon; color: string }[] = [
   { id: "epic", label: "Epic", level: 0, icon: MountainIcon, color: "bg-violet-100 text-violet-700" },
@@ -44,7 +36,6 @@ export const PRIORITIES: { label: string; icon: LucideIcon; color: string }[] = 
 /** "WEB-12", or a note while the server has not numbered the item yet. */
 export const itemName = (path: ProjectPath, number: number) => (number < 0 ? "Saving…" : `${splitPath(path).key}-${number}`);
 export const pointsLabel = (n: number) => `${n} ${n === 1 ? "pt" : "pts"}`;
-export const stateLabel = (id: string) => STATES.find((s) => s.id === id)?.label ?? id;
 export const kindLabel = (id: string) => KINDS.find((k) => k.id === id)?.label ?? id;
 export const kindLevel = (id: Kind) => KINDS.find((k) => k.id === id)!.level;
 
@@ -58,23 +49,9 @@ export function KindIcon({ kind }: { kind: Kind }) {
   );
 }
 
-export function StateIcon({ state }: { state: ItemState }) {
-  const { icon: Icon, color } = STATES.find((s) => s.id === state)!;
-  return <Icon className={cn("size-4 shrink-0 transition-colors duration-300", color)} aria-hidden="true" />;
-}
-
 export function PriorityIcon({ priority }: { priority: number }) {
   const found = PRIORITIES[priority - 1];
   return found ? <found.icon className={cn("size-4 shrink-0", found.color)} aria-hidden="true" /> : null;
-}
-
-export function StateBadge({ state }: { state: ItemState }) {
-  return (
-    <Badge variant="outline" className="font-normal">
-      <StateIcon state={state} />
-      {stateLabel(state)}
-    </Badge>
-  );
 }
 
 const SIZES = { xs: "size-5", sm: "size-7", lg: "size-10", xl: "size-20 text-xl" };

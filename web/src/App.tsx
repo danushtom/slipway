@@ -7,6 +7,7 @@ import { useLive } from "./live";
 import { Loading } from "./loading";
 import { Backlog } from "./pages/Backlog";
 import { Board } from "./pages/Board";
+import { DashboardPage } from "./pages/DashboardPage";
 import { Home } from "./pages/Home";
 import { Join } from "./pages/Join";
 import { Members } from "./pages/Members";
@@ -18,6 +19,7 @@ import { PlanPage } from "./pages/PlanPage";
 import { ProjectSettings } from "./pages/ProjectSettings";
 import { ProjectShell } from "./pages/ProjectShell";
 import { Projects } from "./pages/Projects";
+import { Queries } from "./pages/Queries";
 import { SignIn } from "./pages/SignIn";
 import { Sprints } from "./pages/Sprints";
 
@@ -69,6 +71,8 @@ export function App() {
         <Route path="board" element={<Board />} />
         <Route path="backlog" element={<Backlog />} />
         <Route path="sprints" element={<Sprints />} />
+        <Route path="queries" element={<Queries />} />
+        <Route path="dashboard" element={<DashboardPage />} />
         <Route path="people" element={<People me={me.data} />} />
         <Route path="settings" element={<ProjectSettings />} />
       </Route>

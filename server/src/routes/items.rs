@@ -4,9 +4,10 @@ use axum::{Json, extract::State, http::StatusCode};
 use futures_util::TryStreamExt;
 use mongodb::bson::{Bson, DateTime, Document, doc, oid::ObjectId, to_document};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Map, Value};
 
 use super::{
-    Body, Path, Query, cut_page, iso, object_id,
+    Body, Path, Query, cut_page, escape_regex, iso, object_id,
     ranking::{self, Place},
     text,
 };
@@ -16,10 +17,9 @@ use crate::{
     db::{ACTIVITY, ATTACHMENTS, COMMENTS, Db, ITEMS, NOTIFICATIONS, ORGS, Op},
     error::{ApiError, ApiResult, bad},
     ledger, live,
-    models::{
-        Activity, Attachment, Change, ItemState, Kind, Project, Reason, Role, User, WorkItem,
-    },
+    models::{Activity, Attachment, Change, Kind, Project, Reason, Role, User, WorkItem},
     notify::notify,
+    workflow::{field_value, show_value},
 };
 
 const MISSING: ApiError = ApiError::NotFound("Work item not found.");
@@ -31,13 +31,14 @@ pub struct ItemView {
     #[serde(rename = "type")]
     kind: Kind,
     title: String,
-    state: ItemState,
+    state: String,
     priority: i32,
     points: Option<f64>,
     assignee_id: Option<String>,
     parent: Option<i64>,
     sprint_id: Option<String>,
     tags: Vec<String>,
+    fields: Map<String, Value>,
     rank: f64,
     rev: i64,
     attachment_count: i64,
@@ -54,13 +55,18 @@ impl From<&WorkItem> for ItemView {
             number: i.number,
             kind: i.kind,
             title: i.title.clone(),
-            state: i.state,
+            state: i.state.clone(),
             priority: i.priority,
             points: i.points,
             assignee_id: i.assignee_id.map(|id| id.to_hex()),
             parent: i.parent,
             sprint_id: i.sprint_id.map(|id| id.to_hex()),
             tags: i.tags.clone(),
+            fields: i
+                .fields
+                .iter()
+                .map(|(id, value)| (id.clone(), value.clone().into_relaxed_extjson()))
+                .collect(),
             rank: i.rank,
             rev: i.rev,
             attachment_count: i.attachment_count,
@@ -107,7 +113,7 @@ struct Totals {
 #[derive(Deserialize)]
 pub struct Filters {
     q: Option<String>,
-    state: Option<ItemState>,
+    state: Option<String>,
     /// One type, or several separated by commas.
     #[serde(rename = "type")]
     kinds: Option<String>,
@@ -130,8 +136,10 @@ pub struct NewItem {
     title: String,
     #[serde(default)]
     description: String,
+    /// The project's first state if left out.
+    state: Option<String>,
     #[serde(default)]
-    state: ItemState,
+    fields: HashMap<String, Value>,
     priority: Option<i32>,
     points: Option<f64>,
     assignee_id: Option<String>,
@@ -149,7 +157,10 @@ pub struct ItemPatch {
     description: Option<String>,
     #[serde(rename = "type")]
     kind: Option<Kind>,
-    state: Option<ItemState>,
+    state: Option<String>,
+    /// Only the fields named here change. `null` clears one.
+    #[serde(default)]
+    fields: HashMap<String, Value>,
     priority: Option<i32>,
     #[serde(default, deserialize_with = "nullable")]
     points: Option<Option<f64>>,
@@ -174,7 +185,7 @@ where
 /// Places an item beside another one, or last when neither neighbour is given.
 #[derive(Deserialize)]
 pub struct Reposition {
-    state: ItemState,
+    state: String,
     before: Option<i64>,
     after: Option<i64>,
 }
@@ -192,8 +203,8 @@ pub async fn list(
     let mut filter = to_filter(&project, &filters)?;
     let limit = filters.limit.unwrap_or(50).clamp(1, 100);
 
-    let totals = match &filters.after {
-        None => Some(totals(db, filter.clone()).await?),
+    let all = match &filters.after {
+        None => Some(filter.clone()),
         Some(after) => {
             let (rank, number) = parse_cursor(after).ok_or_else(|| bad("Page is not valid."))?;
             let past = doc! { "$or": [
@@ -217,6 +228,21 @@ pub async fn list(
         format!("{}_{}", i.rank, i.number)
     });
 
+    Ok(Json(item_page(db, &project, items, next, all).await?))
+}
+
+/// Puts a page of items together. `all` is the filter to count by, for the first page.
+pub async fn item_page(
+    db: &Db,
+    project: &Project,
+    items: Vec<WorkItem>,
+    next: Option<String>,
+    all: Option<Document>,
+) -> ApiResult<ItemPage> {
+    let totals = match all {
+        Some(filter) => Some(totals(db, filter).await?),
+        None => None,
+    };
     let children = child_counts(db, project.id, &items).await?;
     let views = items.iter().map(|item| {
         let child_count = Some(children.get(&item.number).copied().unwrap_or(0));
@@ -225,11 +251,11 @@ pub async fn list(
             ..item.into()
         }
     });
-    Ok(Json(ItemPage {
+    Ok(ItemPage {
         items: views.collect(),
         next,
         totals,
-    }))
+    })
 }
 
 pub async fn create(
@@ -241,6 +267,12 @@ pub async fn create(
     let db = &state.db;
     let project = project_for(db, &user, &org, &key, Role::Member).await?;
     let now = DateTime::now();
+    let start = match &input.state {
+        Some(id) => project.state(id)?,
+        None => &project.states[0],
+    };
+    let mut fields = Document::new();
+    set_fields(&project, input.kind, &input.fields, &mut fields)?;
     let mut item = WorkItem {
         id: ObjectId::new(),
         project_id: project.id,
@@ -248,7 +280,9 @@ pub async fn create(
         kind: input.kind,
         title: text(&input.title, "Title", 1, 200)?,
         description: text(&input.description, "Description", 0, 20_000)?,
-        state: input.state,
+        state: start.id.clone(),
+        category: start.category,
+        fields,
         priority: priority(input.priority.unwrap_or(3))?,
         points: points(input.points)?,
         assignee_id: assignee(&project, input.assignee_id.as_deref())?,
@@ -332,12 +366,10 @@ pub async fn update(
         );
     }
     if let Some(value) = input.state {
-        new.state = value;
-        changes.add(
-            "state",
-            Some(old.state.as_str().into()),
-            Some(value.as_str().into()),
-        );
+        change_state(&project, &mut new, &value, &mut changes)?;
+    }
+    for change in set_fields(&project, new.kind, &input.fields, &mut new.fields)? {
+        changes.add(&change.field, change.from, change.to);
     }
     if let Some(value) = input.priority {
         new.priority = priority(value)?;
@@ -448,13 +480,8 @@ pub async fn reposition(
         .await?;
     } else {
         let mut changes = Changes::default();
-        changes.add(
-            "state",
-            Some(item.state.as_str().into()),
-            Some(input.state.as_str().into()),
-        );
         let old = item.clone();
-        item.state = input.state;
+        change_state(&project, &mut item, &input.state, &mut changes)?;
         save(db, &project, &old, &mut item, &user, changes.0).await?;
     }
     Ok(Json((&item).into()))
@@ -576,8 +603,8 @@ async fn detail(db: &Db, item: WorkItem, user: &User) -> ApiResult<Json<ItemDeta
 
 fn to_filter(project: &Project, filters: &Filters) -> ApiResult<Document> {
     let mut filter = doc! { "project_id": project.id };
-    if let Some(value) = filters.state {
-        filter.insert("state", value.as_str());
+    if let Some(value) = &filters.state {
+        filter.insert("state", &project.state(value)?.id);
     }
     if let Some(value) = &filters.kinds {
         filter.insert("type", doc! { "$in": value.split(',').collect::<Vec<_>>() });
@@ -680,17 +707,6 @@ fn id_or_none(value: &str, label: &str) -> ApiResult<Option<ObjectId>> {
     }
 }
 
-fn escape_regex(input: &str) -> String {
-    let mut escaped = String::with_capacity(input.len());
-    for c in input.chars() {
-        if c.is_ascii_punctuation() {
-            escaped.push('\\');
-        }
-        escaped.push(c);
-    }
-    escaped
-}
-
 // ---- Writing ----
 
 #[derive(Default)]
@@ -736,7 +752,8 @@ async fn save(
     if moved {
         people.extend(old.followers.iter().map(|id| (*id, Reason::Moved)));
     }
-    let detail = moved.then(|| item.state.as_str());
+    let detail = moved.then(|| project.state(&item.state).map(|s| s.name.as_str()));
+    let detail = detail.and_then(Result::ok);
 
     item.rev += 1;
     item.updated_at = DateTime::now();
@@ -759,6 +776,61 @@ async fn save(
     ops.extend(ledger::record(Some(old), Some(item)));
     ops.extend(notify(db, project, item, user, people, detail).await?);
     db.write_all(&ops).await
+}
+
+/// Moves an item to another state, if the workflow allows it.
+fn change_state(
+    project: &Project,
+    item: &mut WorkItem,
+    to: &str,
+    changes: &mut Changes,
+) -> ApiResult<()> {
+    let target = project.moved_to(&item.state, to)?;
+    if item.state != target.id {
+        // The history keeps the names, since a state can be renamed or removed later.
+        let from = project.state(&item.state).ok().map(|s| s.name.clone());
+        changes.0.push(Change {
+            field: "state".into(),
+            from,
+            to: Some(target.name.clone()),
+        });
+    }
+    item.state = target.id.clone();
+    item.category = target.category;
+    Ok(())
+}
+
+/// Puts new values into an item's own fields. Returns what was set, changed or not.
+fn set_fields(
+    project: &Project,
+    kind: Kind,
+    values: &HashMap<String, Value>,
+    fields: &mut Document,
+) -> ApiResult<Vec<Change>> {
+    for id in values.keys() {
+        if !project.fields.iter().any(|f| f.id == *id) {
+            return Err(bad("That field does not exist in this project."));
+        }
+    }
+    let mut changed = Vec::new();
+    // In the project's order, so that the history reads the same way every time.
+    for field in &project.fields {
+        let Some(value) = values.get(&field.id) else {
+            continue;
+        };
+        let from = show_value(field, fields.get(&field.id));
+        match field_value(field, kind, value)? {
+            Some(value) => fields.insert(&field.id, value),
+            None => fields.remove(&field.id),
+        };
+        let to = show_value(field, fields.get(&field.id));
+        changed.push(Change {
+            field: field.name.clone(),
+            from,
+            to,
+        });
+    }
+    Ok(changed)
 }
 
 // ---- Validation ----

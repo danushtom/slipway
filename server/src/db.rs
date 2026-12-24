@@ -18,8 +18,8 @@ use crate::{
     error::{ApiError, ApiResult},
     live::Event,
     models::{
-        Activity, Attachment, Comment, Invitation, Notification, Org, Photo, Project, Session,
-        Sprint, User, WorkItem,
+        Activity, Attachment, Comment, Dashboard, Invitation, Notification, Org, Photo, Project,
+        SavedQuery, Session, Sprint, User, WorkItem,
     },
 };
 
@@ -35,6 +35,8 @@ pub const SPRINT_LOG: &str = "sprint_log";
 pub const ATTACHMENTS: &str = "attachments";
 pub const NOTIFICATIONS: &str = "notifications";
 pub const EVENTS: &str = "events";
+pub const QUERIES: &str = "queries";
+pub const DASHBOARDS: &str = "dashboards";
 pub const USERS: &str = "users";
 pub const SESSIONS: &str = "sessions";
 pub const PHOTOS: &str = "photos";
@@ -121,6 +123,12 @@ impl Db {
 
     pub fn attachments(&self) -> Collection<Attachment> {
         self.db.collection(ATTACHMENTS)
+    }
+    pub fn queries(&self) -> Collection<SavedQuery> {
+        self.db.collection(QUERIES)
+    }
+    pub fn dashboards(&self) -> Collection<Dashboard> {
+        self.db.collection(DASHBOARDS)
     }
     pub fn sprint_log(&self) -> Collection<Document> {
         self.raw(SPRINT_LOG)
@@ -244,6 +252,12 @@ impl Db {
                 expire_after(doc! { "created_at": 1 }, 90 * DAY),
             ])
             .await?;
+        self.queries()
+            .create_index(plain(doc! { "project_id": 1, "name": 1 }))
+            .await?;
+        self.dashboards()
+            .create_index(plain(doc! { "project_id": 1 }))
+            .await?;
         // Events only need to live long enough to be passed on.
         self.raw(EVENTS)
             .create_index(expire_after(doc! { "at": 1 }, DAY))
@@ -315,7 +329,7 @@ impl Db {
                 .delete_many(doc! { "_id": { "$in": ids } })
                 .await?;
         }
-        for name in [SPRINTS, SPRINT_LOG, NOTIFICATIONS] {
+        for name in [SPRINTS, SPRINT_LOG, NOTIFICATIONS, QUERIES, DASHBOARDS] {
             self.raw(name)
                 .delete_many(doc! { "project_id": id })
                 .await?;
@@ -336,11 +350,23 @@ impl Db {
     }
 
     /// Finishes what a stopped server left undone: deleted projects that still have
-    /// contents, and stored files that no item refers to.
+    /// contents, workflow changes that have not reached every item, and stored files that no
+    /// item refers to.
     pub async fn clean_up(&self) -> ApiResult<()> {
         let left: Vec<Document> = self.raw(PURGES).find(doc! {}).await?.try_collect().await?;
         for id in left.iter().filter_map(|d| d.get_object_id("_id").ok()) {
             self.purge_project(id).await?;
+        }
+        let unsettled: Vec<Project> = self
+            .projects()
+            .find(doc! { "settling": { "$ne": null } })
+            .await?
+            .try_collect()
+            .await?;
+        for project in unsettled {
+            if let Some(plan) = &project.settling {
+                crate::workflow::settle(self, project.id, plan).await?;
+            }
         }
         self.sweep_files(DAY).await
     }

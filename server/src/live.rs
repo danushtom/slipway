@@ -25,6 +25,8 @@ pub enum Topic {
     Item,
     Comment,
     Sprint,
+    Query,
+    Dashboard,
     Project,
     Org,
     Notification,
@@ -49,6 +51,11 @@ pub fn item_changed(project_id: ObjectId, number: i64) -> Op {
     note("item", doc! { "project_id": project_id, "number": number })
 }
 
+/// Many items of a project at once.
+pub fn items_changed(project_id: ObjectId) -> Op {
+    note("item", doc! { "project_id": project_id })
+}
+
 pub fn comments_changed(project_id: ObjectId, number: i64) -> Op {
     note(
         "comment",
@@ -58,6 +65,14 @@ pub fn comments_changed(project_id: ObjectId, number: i64) -> Op {
 
 pub fn sprints_changed(project_id: ObjectId) -> Op {
     note("sprint", doc! { "project_id": project_id })
+}
+
+pub fn queries_changed(project_id: ObjectId) -> Op {
+    note("query", doc! { "project_id": project_id })
+}
+
+pub fn dashboards_changed(project_id: ObjectId) -> Op {
+    note("dashboard", doc! { "project_id": project_id })
 }
 
 pub fn project_changed(org_id: ObjectId, project_id: ObjectId) -> Op {
