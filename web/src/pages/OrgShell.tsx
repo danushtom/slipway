@@ -50,7 +50,7 @@ export function OrgShell({ me }: { me: User }) {
   return (
     <>
       <TopBar me={me} org={slug}>
-        <TabNav label="Organisation" tabs={[["", "Projects"], ["members", "Members"], ["plan", "Plan"], ...(isAdmin ? [["settings", "Settings"] as [string, string]] : [])]} />
+        <TabNav label="Organisation" tabs={[["", "Projects"], ["members", "Members"], ["plan", "Plan"], ...(isAdmin ? [["audit", "Audit log"], ["settings", "Settings"]] as [string, string][] : [])]} />
       </TopBar>
       <main key={pathname} id="main" tabIndex={-1} className="animate-in p-4 text-sm duration-200 outline-none fade-in-0 slide-in-from-bottom-1">
         {org.isPending && <ListSkeletons />}

@@ -1,5 +1,5 @@
-//! Invitations to an organisation. The server cannot send email yet, so whoever invites
-//! someone gets a private link to pass on.
+//! Invitations to an organisation. They go out by email where the server can send it. Whoever
+//! invites someone gets the private link too, to pass on in another way.
 
 use axum::{Json, extract::State, http::StatusCode};
 use futures_util::TryStreamExt;
@@ -12,13 +12,16 @@ use super::{
     text,
 };
 use crate::{
-    AppState,
+    AppState, audit,
     auth::{CurrentUser, digest, new_token, org_for},
     db::{INVITATIONS, Op},
     error::{ApiError, ApiResult, bad},
+    mail,
     models::{Invitation, Org, OrgMember, OrgRole},
 };
 
+/// Emails with invitations someone can cause in 15 minutes.
+const INVITATIONS_PER_USER: u32 = 100;
 const VALID_FOR_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const GONE: ApiError = ApiError::NotFound("This invitation is no longer valid. Ask for a new one.");
 
@@ -127,7 +130,7 @@ pub async fn create(
         org_id: org.id,
         email,
         role: input.role,
-        invited_by: user.name,
+        invited_by: user.name.clone(),
         expires_at: DateTime::from_millis(now.timestamp_millis() + VALID_FOR_MS),
     };
     db.write_all(&[
@@ -136,8 +139,15 @@ pub async fn create(
             doc! { "org_id": org.id, "email": &invitation.email },
         ),
         Op::Insert(INVITATIONS, to_document(&invitation)?),
+        audit::note(org.id, &user, "member.invited", &invitation.email),
     ])
     .await?;
+    if state.mail.is_on() {
+        state
+            .limiter
+            .hit(&format!("invite {}", user.id), INVITATIONS_PER_USER)?;
+        mail::send_invitation(&state, &invitation.email, &user.name, &org.name, &token);
+    }
     let view = NewInvitationView {
         invitation: (&invitation).into(),
         token,
@@ -153,8 +163,10 @@ pub async fn revoke(
     let org = org_for(&state.db, &user, &slug, OrgRole::Admin).await?;
     state
         .db
-        .invitations()
-        .delete_one(doc! { "_id": id, "org_id": org.id })
+        .write_all(&[
+            Op::DeleteOne(INVITATIONS, doc! { "_id": id, "org_id": org.id }),
+            audit::note(org.id, &user, "member.uninvited", ""),
+        ])
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -191,7 +203,8 @@ pub async fn accept(
             user_id: user.id,
             role: invitation.role,
         };
-        add_member(&state.db, &org, member, vec![used]).await?;
+        let joined = audit::note(org.id, &user, "member.joined", &user.email);
+        add_member(&state.db, &org, member, vec![used, joined]).await?;
     }
     Ok(Json(Joined { slug: org.slug }))
 }

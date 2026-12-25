@@ -1,14 +1,21 @@
 import { useId, useRef, useState } from "react";
-import type { KeyboardEvent } from "react";
+import type { ComponentProps, KeyboardEvent } from "react";
 import type { Member } from "./api";
 import { Textarea } from "./components/ui/textarea";
 import { cn } from "./lib/utils";
 import { mentionAt } from "./mentions";
 import { Person } from "./ui";
 
-/** A comment box that suggests people after an "@". */
-export function MentionBox(props: { value: string; people: Member[]; onChange: (value: string) => void; onSubmit: () => void }) {
-  const { value, people, onChange } = props;
+interface MentionBoxProps extends Omit<ComponentProps<"textarea">, "value" | "onChange" | "onSubmit" | "ref"> {
+  value: string;
+  people: Member[];
+  onChange: (value: string) => void;
+  /** Called for Ctrl or Command with Enter. */
+  onSubmit?: () => void;
+}
+
+/** A text box that suggests people after an "@". */
+export function MentionBox({ value, people, onChange, onSubmit, ...rest }: MentionBoxProps) {
   const box = useRef<HTMLTextAreaElement>(null);
   const id = useId();
   const [typed, setTyped] = useState<string | null>(null);
@@ -38,9 +45,9 @@ export function MentionBox(props: { value: string; people: Member[]; onChange: (
   }
 
   function onKeyDown(event: KeyboardEvent) {
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    if (onSubmit && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      return props.onSubmit();
+      return onSubmit();
     }
     if (!open) return;
     const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
@@ -54,8 +61,8 @@ export function MentionBox(props: { value: string; people: Member[]; onChange: (
   return (
     <div className="relative">
       <Textarea
-        ref={box} rows={3} required maxLength={10000} value={value} placeholder="Write a comment. Type @ to mention someone."
-        aria-label="New comment" aria-autocomplete="list" aria-controls={open ? id : undefined} aria-activedescendant={open ? `${id}-${picked}` : undefined}
+        ref={box} value={value} {...rest}
+        aria-autocomplete="list" aria-controls={open ? id : undefined} aria-activedescendant={open ? `${id}-${picked}` : undefined}
         onChange={(e) => { onChange(e.target.value); look(); }} onClick={look} onBlur={() => setTyped(null)} onKeyDown={onKeyDown}
       />
       {open && (

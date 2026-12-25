@@ -1,0 +1,12 @@
+# Only what the build needs goes to Docker, and no secrets.
+*
+!Cargo.toml
+!Cargo.lock
+!runner
+!server
+!web
+web/node_modules
+web/dist
+**/.env*
+**/*.pem
+**/*.key

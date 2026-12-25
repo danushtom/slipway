@@ -109,3 +109,42 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Text written as Markdown: comments, descriptions and pages. */
+@layer components {
+  .markdown {
+    & > * + * { @apply mt-3; }
+    & h1, & h2 { @apply border-b pb-1.5 font-semibold; }
+    & h1 { @apply text-xl; }
+    & h2 { @apply text-lg; }
+    & h3 { @apply text-base font-semibold; }
+    & h4, & h5, & h6 { @apply font-semibold; }
+    & * + h1, & * + h2, & * + h3 { @apply mt-6; }
+    & a { @apply text-primary underline-offset-4 hover:underline; }
+    & ul { @apply list-disc pl-6; }
+    & ol { @apply list-decimal pl-6; }
+    & li + li { @apply mt-1; }
+    & li:has(> input[type="checkbox"]) { @apply -ml-5 list-none; }
+    & input[type="checkbox"] { @apply mr-1.5 align-middle accent-primary; }
+    & blockquote { @apply border-l-3 pl-3 text-muted-foreground; }
+    & code { @apply rounded-md bg-muted px-1 py-0.5 font-mono text-[0.85em]; }
+    & pre { @apply overflow-x-auto rounded-lg border bg-muted/50 p-3 leading-5; }
+    & pre code { @apply bg-transparent p-0; }
+    & th, & td { @apply border px-3 py-1.5 text-left; }
+    & th { @apply bg-muted/50 font-medium; }
+    & img { @apply inline-block max-w-full rounded-md; }
+    & hr { @apply my-6; }
+    & mark { @apply rounded-sm bg-primary/10 px-0.5 font-medium text-primary; }
+  }
+}
+
+/* Colours for program code. */
+.hljs-comment, .hljs-quote { color: oklch(0.55 0 0); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type, .hljs-tag .hljs-name { color: oklch(0.46 0.15 295); }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-meta .hljs-string { color: oklch(0.47 0.11 155); }
+.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable { color: oklch(0.5 0.13 45); }
+.hljs-title, .hljs-section, .hljs-built_in, .hljs-selector-id, .hljs-selector-class { color: oklch(0.47 0.12 250); }
+.hljs-deletion { color: oklch(0.5 0.18 25); }
+.hljs-meta { color: oklch(0.5 0 0); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 600; }

@@ -117,7 +117,13 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
   }
   return (
     <Dialog open={open} onOpenChange={close}>
-      <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:max-w-xl" aria-describedby={undefined}>
+      <DialogContent
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:max-w-xl" aria-describedby={undefined}
+        // While a text box shows suggestions, Escape closes those and not the dialog.
+        onEscapeKeyDown={(event) => {
+          if (event.target instanceof Element && event.target.hasAttribute("aria-activedescendant")) event.preventDefault();
+        }}
+      >
         <DialogHeader><DialogTitle>{props.title}</DialogTitle></DialogHeader>
         <CloseContext value={close}>{props.children}</CloseContext>
       </DialogContent>

@@ -27,6 +27,11 @@ pub enum Topic {
     Sprint,
     Query,
     Dashboard,
+    Code,
+    Run,
+    Page,
+    Test,
+    Package,
     Project,
     Org,
     Notification,
@@ -34,6 +39,8 @@ pub enum Topic {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Event {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
     pub topic: Topic,
     pub org_id: Option<ObjectId>,
     pub project_id: Option<ObjectId>,
@@ -73,6 +80,31 @@ pub fn queries_changed(project_id: ObjectId) -> Op {
 
 pub fn dashboards_changed(project_id: ObjectId) -> Op {
     note("dashboard", doc! { "project_id": project_id })
+}
+
+pub fn code_changed(project_id: ObjectId) -> Op {
+    note("code", doc! { "project_id": project_id })
+}
+
+pub fn run_changed(project_id: ObjectId, number: i64) -> Op {
+    note("run", doc! { "project_id": project_id, "number": number })
+}
+
+/// Settings of pipelines.
+pub fn runs_changed(project_id: ObjectId) -> Op {
+    note("run", doc! { "project_id": project_id })
+}
+
+pub fn pages_changed(project_id: ObjectId) -> Op {
+    note("page", doc! { "project_id": project_id })
+}
+
+pub fn tests_changed(project_id: ObjectId) -> Op {
+    note("test", doc! { "project_id": project_id })
+}
+
+pub fn packages_changed(project_id: ObjectId) -> Op {
+    note("package", doc! { "project_id": project_id })
 }
 
 pub fn project_changed(org_id: ObjectId, project_id: ObjectId) -> Op {

@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Body, Path, iso, object_id, text};
 use crate::{
-    AppState,
+    AppState, audit,
     auth::{CurrentUser, org_for},
-    db::{Db, INVITATIONS, ITEMS, NOTIFICATIONS, ORGS, Op, PROJECTS},
+    db::{AUDIT, Db, INVITATIONS, ITEMS, NOTIFICATIONS, ORGS, Op, PROJECTS, RUNNERS},
     error::{ApiError, ApiResult, bad},
     live,
     models::{Org, OrgMember, OrgRole, Project, User},
@@ -209,6 +209,7 @@ pub async fn update(
         .db
         .write_all(&[
             Op::UpdateOne(ORGS, doc! { "_id": org.id }, set),
+            audit::note(org.id, &user, "org.renamed", &org.name),
             live::org_changed(org.id),
         ])
         .await?;
@@ -229,6 +230,8 @@ pub async fn remove(
         .db
         .write_all(&[
             Op::DeleteOne(ORGS, doc! { "_id": org.id, "project_count": 0 }),
+            Op::DeleteMany(RUNNERS, doc! { "org_id": org.id }),
+            Op::DeleteMany(AUDIT, doc! { "org_id": org.id }),
             Op::DeleteMany(INVITATIONS, doc! { "org_id": org.id }),
             live::org_changed(org.id),
         ])
@@ -257,8 +260,12 @@ pub async fn change_role(
         m.role = input.role;
     }
     let (filter, update) = replace_members(&org, &old)?;
+    let role = to_bson(&input.role)?;
+    let name = person_name(&state.db, member).await?;
+    let target = format!("{name} to {}", role.as_str().unwrap_or_default());
     let ops = [
         Op::UpdateOne(ORGS, filter, update),
+        audit::note(org.id, &user, "member.role", target),
         live::org_changed(org.id),
     ];
     state.db.write_all(&ops).await?;
@@ -300,6 +307,12 @@ pub async fn remove_member(
     db.write_all(&[
         Op::UpdateOne(ORGS, filter, update),
         Op::DeleteMany(NOTIFICATIONS, doc! { "org_id": org.id, "user_id": member }),
+        audit::note(
+            org.id,
+            &user,
+            "member.removed",
+            person_name(db, member).await?,
+        ),
         live::org_changed(org.id),
         Op::UpdateMany(
             PROJECTS,
@@ -374,11 +387,18 @@ pub async fn change_plan(
     let update = doc! { "$set": { "plan": input.plan.as_str() } };
     let ops = [
         Op::UpdateOne(ORGS, filter, update),
+        audit::note(org.id, &user, "org.plan", input.plan.as_str()),
         live::org_changed(org.id),
     ];
     state.db.write_all(&ops).await?;
     org.plan = input.plan;
     view(&state, &org, &user).await
+}
+
+/// Someone's name, for the audit log.
+pub async fn person_name(db: &Db, id: ObjectId) -> ApiResult<String> {
+    let user = db.users().find_one(doc! { "_id": id }).await?;
+    Ok(user.map_or_else(|| "Someone".into(), |user| user.name))
 }
 
 /// Adds a member in a transaction with `others`, as long as the plan has room.

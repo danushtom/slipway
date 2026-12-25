@@ -16,11 +16,15 @@ use mongodb::{
 
 use crate::{
     error::{ApiError, ApiResult},
+    git::Git,
     live::Event,
     models::{
-        Activity, Attachment, Comment, Dashboard, Invitation, Notification, Org, Photo, Project,
-        SavedQuery, Session, Sprint, User, WorkItem,
+        AccessToken, Activity, Attachment, Comment, Dashboard, Delivery, Environment, Hook,
+        Invitation, Kept, MailToken, Notification, Org, Package, PageVersion, Photo, Project, Pull,
+        PullComment, Repo, Run, RunJob, Runner, SavedQuery, Secret, Session, Sprint, SsoState,
+        TestCase, TestRun, User, WikiPage, WorkItem,
     },
+    store::give_back,
 };
 
 pub const ORGS: &str = "orgs";
@@ -37,6 +41,28 @@ pub const NOTIFICATIONS: &str = "notifications";
 pub const EVENTS: &str = "events";
 pub const QUERIES: &str = "queries";
 pub const DASHBOARDS: &str = "dashboards";
+pub const REPOS: &str = "repos";
+pub const CODE_LINKS: &str = "code_links";
+pub const PULLS: &str = "pulls";
+pub const PULL_COMMENTS: &str = "pull_comments";
+pub const RUNS: &str = "runs";
+pub const JOBS: &str = "jobs";
+pub const LOGS: &str = "logs";
+pub const RUNNERS: &str = "runners";
+pub const ENVIRONMENTS: &str = "environments";
+pub const SECRETS: &str = "secrets";
+pub const AUDIT: &str = "audit";
+pub const HOOKS: &str = "hooks";
+pub const DELIVERIES: &str = "deliveries";
+pub const TOKENS: &str = "tokens";
+pub const MAIL_TOKENS: &str = "mail_tokens";
+pub const PAGES: &str = "pages";
+pub const PAGE_VERSIONS: &str = "page_versions";
+pub const TEST_CASES: &str = "test_cases";
+pub const TEST_RUNS: &str = "test_runs";
+pub const PACKAGES: &str = "packages";
+/// Records of stored files that are not attached to an item.
+pub const KEPT: &str = "kept";
 pub const USERS: &str = "users";
 pub const SESSIONS: &str = "sessions";
 pub const PHOTOS: &str = "photos";
@@ -129,6 +155,72 @@ impl Db {
     }
     pub fn dashboards(&self) -> Collection<Dashboard> {
         self.db.collection(DASHBOARDS)
+    }
+    pub fn tokens(&self) -> Collection<AccessToken> {
+        self.db.collection(TOKENS)
+    }
+    pub fn repos(&self) -> Collection<Repo> {
+        self.db.collection(REPOS)
+    }
+    pub fn pulls(&self) -> Collection<Pull> {
+        self.db.collection(PULLS)
+    }
+    pub fn pull_comments(&self) -> Collection<PullComment> {
+        self.db.collection(PULL_COMMENTS)
+    }
+    pub fn audit(&self) -> Collection<Document> {
+        self.raw(AUDIT)
+    }
+    pub fn hooks(&self) -> Collection<Hook> {
+        self.db.collection(HOOKS)
+    }
+    pub fn deliveries(&self) -> Collection<Delivery> {
+        self.db.collection(DELIVERIES)
+    }
+    pub fn mail_tokens(&self) -> Collection<MailToken> {
+        self.db.collection(MAIL_TOKENS)
+    }
+    pub fn sso_states(&self) -> Collection<SsoState> {
+        self.db.collection("sso_states")
+    }
+    pub fn pages(&self) -> Collection<WikiPage> {
+        self.db.collection(PAGES)
+    }
+    pub fn page_versions(&self) -> Collection<PageVersion> {
+        self.db.collection(PAGE_VERSIONS)
+    }
+    pub fn test_cases(&self) -> Collection<TestCase> {
+        self.db.collection(TEST_CASES)
+    }
+    pub fn test_runs(&self) -> Collection<TestRun> {
+        self.db.collection(TEST_RUNS)
+    }
+    pub fn packages(&self) -> Collection<Package> {
+        self.db.collection(PACKAGES)
+    }
+    pub fn runs(&self) -> Collection<Run> {
+        self.db.collection(RUNS)
+    }
+    pub fn jobs(&self) -> Collection<RunJob> {
+        self.db.collection(JOBS)
+    }
+    pub fn logs(&self) -> Collection<Document> {
+        self.raw(LOGS)
+    }
+    pub fn runners(&self) -> Collection<Runner> {
+        self.db.collection(RUNNERS)
+    }
+    pub fn environments(&self) -> Collection<Environment> {
+        self.db.collection(ENVIRONMENTS)
+    }
+    pub fn secrets(&self) -> Collection<Secret> {
+        self.db.collection(SECRETS)
+    }
+    pub fn kept(&self) -> Collection<Kept> {
+        self.db.collection(KEPT)
+    }
+    pub fn code_links(&self) -> Collection<Document> {
+        self.raw(CODE_LINKS)
     }
     pub fn sprint_log(&self) -> Collection<Document> {
         self.raw(SPRINT_LOG)
@@ -252,6 +344,145 @@ impl Db {
                 expire_after(doc! { "created_at": 1 }, 90 * DAY),
             ])
             .await?;
+        self.items()
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "project_id": 1, "source": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! { "source": { "$type": "string" } })
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        self.tokens()
+            .create_indexes([
+                plain(doc! { "user_id": 1 }),
+                expire_after(doc! { "expires_at": 1 }, Duration::ZERO),
+            ])
+            .await?;
+        self.repos()
+            .create_index(unique(doc! { "project_id": 1, "name": 1 }))
+            .await?;
+        self.audit()
+            .create_indexes([
+                plain(doc! { "org_id": 1, "_id": -1 }),
+                expire_after(doc! { "at": 1 }, DAY * 730),
+            ])
+            .await?;
+        self.hooks()
+            .create_index(plain(doc! { "project_id": 1 }))
+            .await?;
+        self.deliveries()
+            .create_indexes([
+                plain(doc! { "status": 1, "next_at": 1 }),
+                plain(doc! { "hook_id": 1, "at": -1 }),
+                plain(doc! { "project_id": 1 }),
+                expire_after(doc! { "at": 1 }, DAY * 14),
+            ])
+            .await?;
+        self.mail_tokens()
+            .create_index(expire_after(doc! { "expires_at": 1 }, Duration::ZERO))
+            .await?;
+        self.sso_states()
+            .create_index(expire_after(doc! { "expires_at": 1 }, Duration::ZERO))
+            .await?;
+        self.users()
+            .create_index(
+                IndexModel::builder()
+                    .keys(doc! { "sso": 1 })
+                    .options(
+                        IndexOptions::builder()
+                            .unique(true)
+                            .partial_filter_expression(doc! { "sso": { "$type": "string" } })
+                            .build(),
+                    )
+                    .build(),
+            )
+            .await?;
+        self.pages()
+            .create_index(plain(doc! { "project_id": 1, "position": 1 }))
+            .await?;
+        self.page_versions()
+            .create_indexes([
+                unique(doc! { "page_id": 1, "rev": -1 }),
+                plain(doc! { "project_id": 1 }),
+            ])
+            .await?;
+        self.test_cases()
+            .create_indexes([
+                unique(doc! { "project_id": 1, "number": -1 }),
+                plain(doc! { "project_id": 1, "area": 1 }),
+                plain(doc! { "project_id": 1, "items": 1 }),
+            ])
+            .await?;
+        self.test_runs()
+            .create_index(unique(doc! { "project_id": 1, "number": -1 }))
+            .await?;
+        self.packages()
+            .create_index(unique(doc! { "project_id": 1, "name": 1, "version": 1 }))
+            .await?;
+        self.runs()
+            .create_indexes([
+                unique(doc! { "project_id": 1, "number": 1 }),
+                plain(doc! { "repo_id": 1, "sha": 1 }),
+            ])
+            .await?;
+        self.jobs()
+            .create_indexes([
+                plain(doc! { "run_id": 1, "position": 1 }),
+                plain(doc! { "status": 1, "org_id": 1, "queued_at": 1 }),
+                plain(doc! { "project_id": 1, "environment": 1, "started_at": -1 }),
+                plain(doc! { "token": 1 }),
+            ])
+            .await?;
+        self.logs()
+            .create_indexes([
+                plain(doc! { "job_id": 1, "_id": 1 }),
+                plain(doc! { "project_id": 1 }),
+                expire_after(doc! { "at": 1 }, DAY * 180),
+            ])
+            .await?;
+        self.runners()
+            .create_indexes([unique(doc! { "token": 1 }), plain(doc! { "org_id": 1 })])
+            .await?;
+        self.environments()
+            .create_index(unique(doc! { "project_id": 1, "name": 1 }))
+            .await?;
+        self.secrets()
+            .create_index(unique(
+                doc! { "project_id": 1, "environment": 1, "name": 1 },
+            ))
+            .await?;
+        self.kept()
+            .create_indexes([
+                plain(doc! { "run_id": 1 }),
+                plain(doc! { "project_id": 1, "kept_for": 1, "package": 1, "version": 1 }),
+                plain(doc! { "expires_at": 1 }),
+            ])
+            .await?;
+        self.pulls()
+            .create_indexes([
+                unique(doc! { "repo_id": 1, "number": 1 }),
+                plain(doc! { "repo_id": 1, "status": 1, "number": -1 }),
+                plain(doc! { "project_id": 1, "items": 1 }),
+            ])
+            .await?;
+        self.pull_comments()
+            .create_indexes([
+                plain(doc! { "pull_id": 1, "_id": 1 }),
+                plain(doc! { "project_id": 1 }),
+                plain(doc! { "repo_id": 1 }),
+            ])
+            .await?;
+        self.code_links()
+            .create_indexes([
+                plain(doc! { "project_id": 1, "number": 1, "at": -1 }),
+                plain(doc! { "repo_id": 1 }),
+            ])
+            .await?;
         self.queries()
             .create_index(plain(doc! { "project_id": 1, "name": 1 }))
             .await?;
@@ -268,14 +499,40 @@ impl Db {
         Ok(())
     }
 
+    /// Hands out the next pull request number of a repository.
+    pub async fn next_pull(&self, repo_id: ObjectId) -> ApiResult<i64> {
+        let repo = self
+            .repos()
+            .find_one_and_update(doc! { "_id": repo_id }, doc! { "$inc": { "last_pull": 1 } })
+            .return_document(ReturnDocument::After)
+            .await?
+            .ok_or(ApiError::NotFound("Repository not found."))?;
+        Ok(repo.last_pull)
+    }
+
+    /// Hands out the next pipeline run number of a project.
+    pub async fn next_run(&self, project_id: ObjectId) -> ApiResult<i64> {
+        self.count_up(format!("{project_id}:runs").into()).await
+    }
+
+    pub async fn next_test(&self, project_id: ObjectId) -> ApiResult<i64> {
+        self.count_up(format!("{project_id}:tests").into()).await
+    }
+
+    pub async fn next_test_run(&self, project_id: ObjectId) -> ApiResult<i64> {
+        self.count_up(format!("{project_id}:test-runs").into())
+            .await
+    }
+
     /// Hands out the next work item number. The increment is atomic, so numbers never repeat.
     pub async fn next_number(&self, project_id: ObjectId) -> ApiResult<i64> {
+        self.count_up(project_id.into()).await
+    }
+
+    async fn count_up(&self, counter: Bson) -> ApiResult<i64> {
         self.db
             .collection::<Document>("counters")
-            .find_one_and_update(
-                doc! { "_id": project_id },
-                doc! { "$inc": { "last": 1_i64 } },
-            )
+            .find_one_and_update(doc! { "_id": counter }, doc! { "$inc": { "last": 1_i64 } })
             .upsert(true)
             .return_document(ReturnDocument::After)
             .await?
@@ -284,7 +541,44 @@ impl Db {
     }
 
     /// Deletes everything inside a project that is already gone, a batch at a time.
-    pub async fn purge_project(&self, id: ObjectId) -> ApiResult<()> {
+    pub async fn purge_project(&self, git: &Git, id: ObjectId) -> ApiResult<()> {
+        let repos: Vec<Repo> = self
+            .repos()
+            .find(doc! { "project_id": id })
+            .await?
+            .try_collect()
+            .await?;
+        for repo in repos {
+            // As for files below, the space is given back together with the record.
+            self.write_all(&[
+                Op::DeleteMany(REPOS, doc! { "_id": repo.id }),
+                Op::UpdateMany(
+                    ORGS,
+                    doc! { "_id": repo.org_id },
+                    doc! { "$inc": { "storage_bytes": -repo.size } },
+                ),
+            ])
+            .await?;
+            git.delete(repo.id).await;
+        }
+        loop {
+            let kept = self
+                .kept()
+                .find(doc! { "project_id": id })
+                .limit(200)
+                .await?;
+            let kept: Vec<Kept> = kept.try_collect().await?;
+            let Some(org_id) = kept.first().map(|file| file.org_id) else {
+                break;
+            };
+            let gone: Vec<ObjectId> = kept.iter().map(|file| file.id).collect();
+            self.write_all(&[
+                Op::DeleteMany(KEPT, doc! { "_id": { "$in": &gone } }),
+                give_back(org_id, kept.iter().map(|file| file.size).sum()),
+            ])
+            .await?;
+            self.delete_files(&gone).await;
+        }
         loop {
             let batch: Vec<Document> = self
                 .raw(ITEMS)
@@ -329,12 +623,37 @@ impl Db {
                 .delete_many(doc! { "_id": { "$in": ids } })
                 .await?;
         }
-        for name in [SPRINTS, SPRINT_LOG, NOTIFICATIONS, QUERIES, DASHBOARDS] {
+        for name in [
+            SPRINTS,
+            SPRINT_LOG,
+            NOTIFICATIONS,
+            QUERIES,
+            DASHBOARDS,
+            CODE_LINKS,
+            PULLS,
+            PULL_COMMENTS,
+            RUNS,
+            JOBS,
+            LOGS,
+            ENVIRONMENTS,
+            SECRETS,
+            PAGES,
+            PAGE_VERSIONS,
+            TEST_CASES,
+            TEST_RUNS,
+            PACKAGES,
+            HOOKS,
+            DELIVERIES,
+        ] {
             self.raw(name)
                 .delete_many(doc! { "project_id": id })
                 .await?;
         }
-        self.raw("counters").delete_one(doc! { "_id": id }).await?;
+        let kinds = ["runs", "tests", "test-runs"].map(|kind| format!("{id}:{kind}"));
+        let mut counters = vec![Bson::from(id)];
+        counters.extend(kinds.into_iter().map(Bson::from));
+        let counters = doc! { "_id": { "$in": counters } };
+        self.raw("counters").delete_many(counters).await?;
         self.raw(PURGES).delete_one(doc! { "_id": id }).await?;
         Ok(())
     }
@@ -352,10 +671,10 @@ impl Db {
     /// Finishes what a stopped server left undone: deleted projects that still have
     /// contents, workflow changes that have not reached every item, and stored files that no
     /// item refers to.
-    pub async fn clean_up(&self) -> ApiResult<()> {
+    pub async fn clean_up(&self, git: &Git) -> ApiResult<()> {
         let left: Vec<Document> = self.raw(PURGES).find(doc! {}).await?.try_collect().await?;
         for id in left.iter().filter_map(|d| d.get_object_id("_id").ok()) {
-            self.purge_project(id).await?;
+            self.purge_project(git, id).await?;
         }
         let unsettled: Vec<Project> = self
             .projects()
@@ -368,7 +687,30 @@ impl Db {
                 crate::workflow::settle(self, project.id, plan).await?;
             }
         }
+        self.sweep_repos(git, DAY).await?;
         self.sweep_files(DAY).await
+    }
+
+    /// Puts aside repository folders without a record, unless they are younger than `age` and
+    /// may still be getting one.
+    pub async fn sweep_repos(&self, git: &Git, age: Duration) -> ApiResult<()> {
+        let stored = git
+            .stored()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))?;
+        let before = DateTime::now().timestamp_millis() - age.as_millis() as i64;
+        for id in stored {
+            let old = id.timestamp().timestamp_millis() <= before;
+            if old && self.repos().find_one(doc! { "_id": id }).await?.is_none() {
+                tracing::warn!(%id, "put aside a repository folder without a record");
+                git.put_aside(id)
+                    .await
+                    .map_err(|e| ApiError::Internal(e.to_string()))?;
+            }
+        }
+        git.empty_trash()
+            .await
+            .map_err(|e| ApiError::Internal(e.to_string()))
     }
 
     /// Deletes stored files without a record. Newer ones than `age` are left alone, as they
@@ -381,6 +723,10 @@ impl Db {
                 doc! { "$match": { "uploadDate": { "$lte": DateTime::from_millis(before) } } },
                 doc! { "$lookup": {
                     "from": ATTACHMENTS, "localField": "_id", "foreignField": "_id", "as": "record",
+                } },
+                doc! { "$match": { "record": [] } },
+                doc! { "$lookup": {
+                    "from": KEPT, "localField": "_id", "foreignField": "_id", "as": "record",
                 } },
                 doc! { "$match": { "record": [] } },
                 doc! { "$project": { "_id": 1 } },

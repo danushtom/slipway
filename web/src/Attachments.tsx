@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { FileIcon, PaperclipIcon } from "lucide-react";
+import { PaperclipIcon } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { toast } from "sonner";
 import { api, attachmentUrl, uploadFile } from "./api";
@@ -7,14 +7,13 @@ import type { Attachment, ItemDetail, ProjectPath } from "./api";
 import { Button } from "./components/ui/button";
 import { Progress } from "./components/ui/progress";
 import { formatMoment } from "./dates";
+import { Thumbnail, fileLink, withinLimit } from "./files";
 import { useGlide, useLeaveWarning } from "./hooks";
 import { LineSkeletons } from "./loading";
 import { cn } from "./lib/utils";
 import { changeNow, pendingId, settle, stableKey } from "./pending";
 import { formatSize } from "./sizes";
 import { ConfirmButton, ErrorText, itemName } from "./ui";
-
-const MAX_BYTES = 25 * 1024 * 1024;
 
 interface Upload {
   id: string;
@@ -40,16 +39,13 @@ export function Attachments({ item, path, canEdit }: { item: ItemDetail; path: P
       toast.error(error.message);
       undo?.();
     },
-    onSettled: () => client.invalidateQueries({ queryKey }),
+    onSettled: () => {
+      for (const name of ["attachments", "comments"]) client.invalidateQueries({ queryKey: [name, path, item.number] });
+    },
   });
 
   async function send(chosen: File[]) {
-    const small = chosen.filter((file) => {
-      if (file.size <= MAX_BYTES) return true;
-      toast.error(`${file.name} is ${formatSize(file.size)}. A file can be up to ${formatSize(MAX_BYTES)}.`);
-      return false;
-    });
-    const batch = small.map((file) => ({ id: pendingId(), file, progress: 0 }));
+    const batch = withinLimit(chosen).map((file) => ({ id: pendingId(), file, progress: 0 }));
     setUploads((all) => [...all, ...batch]);
     // One after another, so that a slow connection finishes some files early.
     for (const { id, file } of batch) {
@@ -71,6 +67,8 @@ export function Attachments({ item, path, canEdit }: { item: ItemDetail; path: P
   // would make the browser leave the page to show the file.
   const onFiles = useEffectEvent((event: DragEvent) => {
     if (!event.dataTransfer?.types.includes("Files")) return;
+    // A comment being written, or a new item, takes the files instead.
+    if (event.defaultPrevented) return setDropping(false);
     event.preventDefault();
     if (event.type === "dragover") return setDropping(canEdit);
     setDropping(false);
@@ -78,7 +76,7 @@ export function Attachments({ item, path, canEdit }: { item: ItemDetail; path: P
   });
   const onPaste = useEffectEvent((event: ClipboardEvent) => {
     const pasted = [...(event.clipboardData?.files ?? [])];
-    if (!canEdit || pasted.length === 0) return;
+    if (!canEdit || pasted.length === 0 || event.defaultPrevented) return;
     event.preventDefault();
     send(pasted);
   });
@@ -114,13 +112,12 @@ export function Attachments({ item, path, canEdit }: { item: ItemDetail; path: P
       {files.isError && !files.data && <ErrorText>{files.error.message}</ErrorText>}
       {files.data && <ul ref={list} className="divide-y overflow-hidden rounded-lg border empty:hidden">
         {files.data.map((file) => {
-          const url = attachmentUrl(path, file.id);
           return (
             <li key={stableKey(file.id)} className="flex items-center gap-3 bg-card px-3 py-2">
-              <Thumbnail url={file.is_image ? url : null} />
+              <Thumbnail url={file.is_image ? attachmentUrl(path, file.id) : null} />
               <span className="grid min-w-0 flex-1">
-                <a href={url} className="truncate hover:underline" title={file.name} {...(file.is_image ? { target: "_blank", rel: "noreferrer" } : { download: file.name })}>{file.name}</a>
-                <span className="truncate text-xs text-muted-foreground" title={formatMoment(file.created_at)}>{formatSize(file.size)}, {file.uploaded_by}</span>
+                <a {...fileLink(path, file)} className="truncate hover:underline">{file.name}</a>
+                <span className="truncate text-xs text-muted-foreground" title={formatMoment(file.created_at)}>{formatSize(file.size)}, {file.uploaded_by}{file.comment_id && ", in a comment"}</span>
               </span>
               {canEdit && (
                 <ConfirmButton
@@ -148,10 +145,4 @@ export function Attachments({ item, path, canEdit }: { item: ItemDetail; path: P
       )}
     </section>
   );
-}
-
-function Thumbnail({ url }: { url: string | null }) {
-  return url
-    ? <img src={url} alt="" loading="lazy" className="size-10 shrink-0 rounded-md border object-cover" />
-    : <span className="grid size-10 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground"><FileIcon className="size-4" aria-hidden="true" /></span>;
 }

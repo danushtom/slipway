@@ -49,6 +49,21 @@ export interface User {
   photo: string | null;
 }
 
+/** The signed-in person, with what only concerns them. */
+export interface Me extends User {
+  verified: boolean;
+  mail_me: boolean;
+  has_password: boolean;
+}
+
+export interface ServerSettings {
+  open_sign_up: boolean;
+  passwords: boolean;
+  /** Name of the other service people can sign in with. */
+  sso: string | null;
+  mail: boolean;
+}
+
 export interface Member extends User {
   role: Role;
 }
@@ -223,6 +238,7 @@ export interface Comment {
   body: string;
   /** Ids of the people named in it. */
   mentions: string[];
+  attachments: Attachment[];
   created_at: string;
 }
 
@@ -231,8 +247,19 @@ export interface Attachment {
   name: string;
   size: number;
   is_image: boolean;
+  /** The comment it was sent with, if any. */
+  comment_id: string | null;
   uploaded_by: string;
   created_at: string;
+}
+
+export interface AccessToken {
+  id: string;
+  name: string;
+  can_write: boolean;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
 }
 
 export interface Notification {
@@ -240,7 +267,11 @@ export interface Notification {
   path: ProjectPath;
   number: number;
   title: string;
-  reason: "assigned" | "mentioned" | "commented" | "moved";
+  reason: "assigned" | "mentioned" | "commented" | "moved" | "review" | "approved" | "waiting" | "merged" | "closed" | "failed" | "approval";
+  /** Set when it is about something other than a work item: its name, and its page within
+   *  the project. */
+  label: string | null;
+  link: string | null;
   /** The comment, or the state an item moved to. */
   detail: string | null;
   actor_name: string;
@@ -295,6 +326,8 @@ export type ItemFields = Pick<
 > & {
   /** Only the fields named here change; null clears one. */
   fields: Record<string, FieldValue | null>;
+  /** Ids of the people the description names. */
+  mentions?: string[];
 };
 
 export interface Filters {
@@ -319,7 +352,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const file = body instanceof Blob;
   let response: Response;
   try {
@@ -341,7 +374,7 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
   return data as T;
 }
 
-function query(values: object) {
+export function query(values: object) {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(values)) if (value) params.set(name, String(value));
   return params.size ? `?${params}` : "";
@@ -349,21 +382,29 @@ function query(values: object) {
 
 const orgAt = (slug: string) => `/orgs/${encodeURIComponent(slug)}`;
 
-function projectAt(path: ProjectPath) {
+export function projectAt(path: ProjectPath) {
   const { org, key } = splitPath(path);
   return `${orgAt(org)}/projects/${encodeURIComponent(key)}`;
 }
 
 export const api = {
-  me: () => request<User>("GET", "/me"),
-  signUp: (body: { name: string; email: string; password: string }) =>
-    request<User>("POST", "/auth/signup", body),
-  signIn: (body: { email: string; password: string }) => request<User>("POST", "/auth/login", body),
+  me: () => request<Me>("GET", "/me"),
+  settings: () => request<ServerSettings>("GET", "/settings"),
+  forgotPassword: (email: string) => request<void>("POST", "/auth/forgot", { email }),
+  resetPassword: (body: { token: string; password: string }) => request<Me>("POST", "/auth/reset", body),
+  confirmEmail: (token: string) => request<void>("POST", "/auth/confirm", { token }),
+  sendConfirmation: () => request<void>("POST", "/me/confirm"),
+  updateMe: (body: { name?: string; mail_me?: boolean }) => request<Me>("PATCH", "/me", body),
+  signUp: (body: { name: string; email: string; password: string; invitation?: string }) =>
+    request<Me>("POST", "/auth/signup", body),
+  signIn: (body: { email: string; password: string }) => request<Me>("POST", "/auth/login", body),
   signOut: () => request<void>("POST", "/auth/logout"),
-  rename: (name: string) => request<User>("PATCH", "/me", { name }),
   changePassword: (body: { current: string; new: string }) => request<void>("POST", "/me/password", body),
-  uploadPhoto: (photo: Blob) => request<User>("PUT", "/me/photo", photo),
-  removePhoto: () => request<User>("DELETE", "/me/photo"),
+  tokens: () => request<AccessToken[]>("GET", "/me/tokens"),
+  createToken: (body: { name: string; can_write: boolean; days: number | null }) => request<AccessToken & { token: string }>("POST", "/me/tokens", body),
+  deleteToken: (id: string) => request<void>("DELETE", `/me/tokens/${id}`),
+  uploadPhoto: (photo: Blob) => request<Me>("PUT", "/me/photo", photo),
+  removePhoto: () => request<Me>("DELETE", "/me/photo"),
 
   orgs: () => request<OrgSummary[]>("GET", "/orgs"),
   createOrg: (body: { name: string; slug: string }) => request<Org>("POST", "/orgs", body),
@@ -441,7 +482,7 @@ export const api = {
     request<Page<Comment>>("GET", `${projectAt(path)}/items/${number}/comments${query({ after })}`),
   activity: (path: ProjectPath, number: number, after: string | null) =>
     request<Page<Activity>>("GET", `${projectAt(path)}/items/${number}/activity${query({ after })}`),
-  comment: (path: ProjectPath, number: number, body: { body: string; mentions: string[] }) =>
+  comment: (path: ProjectPath, number: number, body: { body: string; mentions: string[]; attachments: string[] }) =>
     request<Comment>("POST", `${projectAt(path)}/items/${number}/comments`, body),
   follow: (path: ProjectPath, number: number, following: boolean) =>
     request<void>(following ? "PUT" : "DELETE", `${projectAt(path)}/items/${number}/follow`),
@@ -458,12 +499,12 @@ export const attachmentUrl = (path: ProjectPath, id: string) => `/api${projectAt
 
 /** Uploads a file. This is the older way of sending requests because `fetch` cannot report
  *  how far an upload has come. */
-export function uploadFile(path: ProjectPath, number: number, file: File, onProgress: (part: number) => void) {
+export function uploadFile(path: ProjectPath, number: number, file: File, onProgress?: (part: number) => void) {
   return new Promise<Attachment>((resolve, reject) => {
     const request = new XMLHttpRequest();
     request.open("POST", `/api${projectAt(path)}/items/${number}/attachments${query({ name: file.name })}`);
     request.responseType = "json";
-    request.upload.onprogress = (event) => onProgress(event.loaded / Math.max(1, event.total));
+    request.upload.onprogress = (event) => onProgress?.(event.loaded / Math.max(1, event.total));
     request.onerror = () => reject(new ApiError(0, "The upload was interrupted. Check your connection."));
     request.onload = () => {
       if (request.status === 201) resolve(request.response as Attachment);

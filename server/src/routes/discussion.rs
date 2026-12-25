@@ -8,14 +8,17 @@ use mongodb::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use super::{Body, Page, Path, Query, cut_page, iso, items::find, object_id, text};
+use super::{
+    Body, Page, Path, Query, attachments::AttachmentView, cut_page, iso, items::find, object_id,
+    text,
+};
 use crate::{
     AppState,
     auth::{CurrentUser, project_for},
-    db::{COMMENTS, Db, ITEMS, Op},
+    db::{ATTACHMENTS, COMMENTS, Db, ITEMS, Op},
     error::{ApiResult, bad},
     live,
-    models::{Activity, Change, Comment, Reason, Role, User},
+    models::{Activity, Attachment, Change, Comment, Reason, Role, User},
     notify::notify,
 };
 
@@ -27,6 +30,8 @@ pub struct CommentView {
     body: String,
     /// Ids of the people named in it.
     mentions: Vec<String>,
+    /// Files that were sent with it.
+    attachments: Vec<AttachmentView>,
     created_at: String,
 }
 
@@ -38,6 +43,7 @@ impl From<Comment> for CommentView {
             author_name: c.author_name,
             body: c.body,
             mentions: c.mentions.iter().map(|id| id.to_hex()).collect(),
+            attachments: vec![],
             created_at: iso(c.created_at),
         }
     }
@@ -74,6 +80,9 @@ pub struct NewComment {
     /// Ids of people the text names as "@Their Name".
     #[serde(default)]
     mentions: Vec<String>,
+    /// Ids of files the same person just added to the item, to go with the comment.
+    #[serde(default)]
+    attachments: Vec<String>,
 }
 
 async fn newest<T, V>(
@@ -113,7 +122,32 @@ pub async fn comments(
 ) -> ApiResult<Json<Page<CommentView>>> {
     let project = project_for(&state.db, &user, &org, &key, Role::Viewer).await?;
     let item = find(&state.db, project.id, number).await?;
-    newest(state.db.comments(), item.id, params, |c| c.id).await
+    let mut page: Json<Page<CommentView>> =
+        newest(state.db.comments(), item.id, params, |c| c.id).await?;
+    let ids: Vec<ObjectId> = page
+        .items
+        .iter()
+        .filter_map(|c| c.id.parse().ok())
+        .collect();
+    let files: Vec<Attachment> = state
+        .db
+        .attachments()
+        .find(doc! { "item_id": item.id, "comment_id": { "$in": ids } })
+        .sort(doc! { "_id": 1 })
+        .await?
+        .try_collect()
+        .await?;
+    for file in files {
+        let comment = file.comment_id.map(|id| id.to_hex());
+        if let Some(comment) = page
+            .items
+            .iter_mut()
+            .find(|c| Some(&c.id) == comment.as_ref())
+        {
+            comment.attachments.push(file.into());
+        }
+    }
+    Ok(page)
 }
 
 pub async fn activity(
@@ -136,7 +170,10 @@ pub async fn add_comment(
     let db = &state.db;
     let project = project_for(db, &user, &org, &key, Role::Member).await?;
     let item = find(db, project.id, number).await?;
-    let body = text(&input.body, "Comment", 1, 10_000)?;
+    // Files can speak for themselves; without any, a comment needs words.
+    let least = usize::from(input.attachments.is_empty());
+    let body = text(&input.body, "Comment", least, 10_000)?;
+    let files = own_files(db, &user, item.id, &input.attachments).await?;
     let comment = Comment {
         id: ObjectId::new(),
         item_id: item.id,
@@ -148,7 +185,23 @@ pub async fn add_comment(
     };
     let people = (comment.mentions.iter().map(|id| (*id, Reason::Mentioned)))
         .chain(item.followers.iter().map(|id| (*id, Reason::Commented)));
-    let mut ops = notify(db, &project, &item, &user, people, Some(&comment.body)).await?;
+    let names = files
+        .iter()
+        .map(|file| file.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let about = if comment.body.is_empty() {
+        &names
+    } else {
+        &comment.body
+    };
+    let mut ops = notify(db, &project, &item, &user, people, Some(about)).await?;
+    for file in &files {
+        // Taken only if it is still free, so a file never ends up in two comments.
+        let free = doc! { "_id": file.id, "comment_id": null };
+        let set = doc! { "$set": { "comment_id": comment.id } };
+        ops.push(Op::UpdateOne(ATTACHMENTS, free, set));
+    }
     ops.push(Op::Insert(COMMENTS, to_document(&comment)?));
     ops.push(live::comments_changed(project.id, number));
     // Whoever joins the discussion follows it from now on.
@@ -160,11 +213,58 @@ pub async fn add_comment(
         ops.push(Op::UpdateOne(ITEMS, doc! { "_id": item.id }, update));
     }
     db.write_all(&ops).await?;
-    Ok((StatusCode::CREATED, Json(comment.into())))
+    let id = comment.id;
+    let mut view = CommentView::from(comment);
+    view.attachments = files
+        .into_iter()
+        .map(|file| {
+            Attachment {
+                comment_id: Some(id),
+                ..file
+            }
+            .into()
+        })
+        .collect();
+    Ok((StatusCode::CREATED, Json(view)))
+}
+
+/// Files with these ids, provided this person added them to this item and they are not part
+/// of a comment yet.
+async fn own_files(
+    db: &Db,
+    user: &User,
+    item: ObjectId,
+    ids: &[String],
+) -> ApiResult<Vec<Attachment>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    if ids.len() > 20 {
+        return Err(bad("A comment can have at most 20 files."));
+    }
+    let ids = ids
+        .iter()
+        .map(|id| object_id(id, "File"))
+        .collect::<ApiResult<Vec<_>>>()?;
+    let count = ids.len();
+    let filter = doc! {
+        "_id": { "$in": ids }, "item_id": item, "uploaded_by": user.id, "comment_id": null,
+    };
+    let files: Vec<Attachment> = db
+        .attachments()
+        .find(filter)
+        .sort(doc! { "_id": 1 })
+        .await?
+        .try_collect()
+        .await?;
+    if files.len() != count {
+        return Err(bad("One of the files can't be added to this comment."));
+    }
+    Ok(files)
 }
 
 /// The people out of `ids` whose name really is in the text.
-async fn mentioned(db: &Db, ids: &[String], body: &str) -> ApiResult<Vec<ObjectId>> {
+pub async fn mentioned(db: &Db, ids: &[String], body: &str) -> ApiResult<Vec<ObjectId>> {
     if ids.is_empty() {
         return Ok(vec![]);
     }

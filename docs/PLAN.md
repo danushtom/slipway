@@ -12,6 +12,8 @@ It is an original product with its own name, look, wording and code.
 | Database | MongoDB, local, database `slipway` | Work items vary by type, which suits documents |
 | Web interface | React, TypeScript, Vite, Tailwind, shadcn/ui | Accessible components in a plain white design |
 | Live updates | Server-sent events | Simple, one-way, works through proxies |
+| Code | The `git` program on bare repositories | The real thing, with every feature clients expect |
+| Pipelines | Docker containers, driven by a runner of its own | Runners can stand anywhere and need no open port |
 | Login | Argon2 password hashes, HttpOnly session cookie | No tokens exposed to page scripts |
 
 Rust makes the server fast. How fast the app feels also depends on database indexes and on
@@ -38,7 +40,19 @@ how little the browser has to load, so both are treated as requirements.
 | `queries` | Saved queries, private or shared with the project | `project_id + name` |
 | `dashboards` | Widgets, in order | `project_id` |
 | `events` | Notes that something changed, for live updates | TTL of one day |
-| `counters` | Next work item number per project | by `_id` |
+| `tokens` | Hashed access tokens, read or write | `user_id`; TTL on `expires_at` |
+| `mail_tokens`, `sso_states` | What is behind links in emails, and sign-ins under way | TTL on `expires_at` |
+| `repos` | Name, default branch, branch rules, size; the contents are in the data folder | unique `project_id + name` |
+| `pulls`, `pull_comments` | Pull requests with reviewers and votes, and their discussion | unique `repo_id + number`; `pull_id + _id` |
+| `code_links` | Commits that mention a work item | `project_id + number` |
+| `runs`, `jobs`, `logs` | Pipeline runs, their jobs, and what those wrote | `project_id + number`; `run_id + position`; `job_id + _id`, TTL of 180 days |
+| `runners`, `environments`, `secrets` | Who does jobs, where they deliver to, and what they may use | `token`; `project_id + name` |
+| `kept`, `packages` | Artifacts and package files (contents in GridFS), and versions of packages | `run_id`; unique `project_id + name + version` |
+| `pages`, `page_versions` | The wiki and its history | `project_id + position`; `page_id + rev` |
+| `test_cases`, `test_runs` | Tests step by step, and results | unique `project_id + number` |
+| `hooks`, `deliveries` | Webhooks and their calls | `project_id`; `status + next_at`, TTL of 14 days |
+| `audit` | Who changed people, access and settings | `org_id + _id`; TTL of two years |
+| `counters` | Next numbers of work items, runs and tests per project | by `_id` |
 
 Rules that shape the code:
 
@@ -97,29 +111,39 @@ Done when: two users can plan a sprint and move work across the board, and the A
 - Burndown, velocity, and capacity with working days and days off
 - Saved queries, and dashboards made of widgets
 
-### 4. Code
-- Git hosting over HTTPS, file and commit browsing
-- Pull requests with reviews, branch policies, and links to work items
+### 4. Code (built)
+- Git hosting over HTTPS with access tokens, file, commit and branch browsing
+- Pull requests with reviews, comments on lines, branch rules, merge and squash, and links to
+  work items, which can be finished by the merge
 
-### 5. Pipelines
-- Pipelines defined in YAML, a separate Rust runner, live logs
-- Artifacts, environments, approvals and encrypted secrets
+### 5. Pipelines (built)
+- Pipelines defined in YAML, a separate Rust runner that works in containers, live logs
+- Artifacts, environments, approvals and encrypted secrets. See [PIPELINES.md](PIPELINES.md)
 
-### 6. Docs and testing
-- Wiki in Markdown, test plans and test runs, package feeds
+### 6. Docs and testing (built)
+- Wiki in Markdown with versions, test cases and test runs, feeds for npm packages and files
 
-### 7. Production readiness
-- Email: address checks, password reset, sending invitations
-- Closed sign-up, single sign-on, audit log, API tokens, webhooks
-- Backups, rate limits, import from Jira and Azure DevOps
+### 7. Production readiness (built)
+- Email: address checks, password reset, invitations, news about what was not seen
+- Closed sign-up, single sign-on, audit log, access tokens, signed webhooks
+- Docker setup with HTTPS and daily backups, rate limits, import from Jira and Azure DevOps.
+  See [DEPLOY.md](DEPLOY.md)
 
-Phases 4 and 5 are each larger than anything before them. Pipelines run other
-people's code, so runners need real isolation before anyone outside the team uses them.
+### Open
+- Taking payment for plans. Needs an account with a payment provider, and prices
+- More than one server process at a time: limits are counted in memory, and repositories are
+  in a folder of one machine
+- Package feeds for more tools than npm
+- A stronger wall around pipeline jobs, such as a fresh virtual machine for each, before
+  strangers may use the same runners
 
 ## Layout
 
 ```
-server/   Rust API (routes, models, auth, database)
+server/   Rust API (routes, models, auth, database, Git)
+runner/   Program that carries out pipeline jobs
 web/      React interface
-docs/     This plan and later design notes
+deploy/   HTTPS proxy settings and the backup script
+scripts/  Sample data
+docs/     This plan, deployment and pipelines
 ```

@@ -2,8 +2,8 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 import { toast } from "sonner";
-import { api } from "./api";
-import type { Beside, Comment, Filters, Item, ItemDetail, ItemFields, Page, Project, ProjectPath, Sprint, User } from "./api";
+import { api, uploadFile } from "./api";
+import type { Attachment, Beside, Comment, Filters, Item, ItemDetail, ItemFields, Page, Project, ProjectPath, Sprint, User } from "./api";
 import { applyEdit, flatten, insertByRank, insertItem, matches, removeItem, withChanges } from "./lists";
 import type { ItemPages } from "./lists";
 import { changeNow, pendingId, pendingNumber, settle } from "./pending";
@@ -249,6 +249,11 @@ export function useDeleteItem(key: ProjectPath) {
   });
 }
 
+/** A file as it is shown until the server has it. */
+const waiting = (file: File, me: User): Attachment => ({
+  id: pendingId(), name: file.name, size: file.size, is_image: false, comment_id: null, uploaded_by: me.name, created_at: new Date().toISOString(),
+});
+
 export function useAddComment(key: ProjectPath, number: number, me: User) {
   const client = useQueryClient();
   const queryKey = ["comments", key, number];
@@ -259,10 +264,20 @@ export function useAddComment(key: ProjectPath, number: number, me: User) {
   });
   return useMutation({
     mutationKey: queryKey,
-    mutationFn: (comment: { body: string; mentions: string[] }) => api.comment(key, number, comment),
-    onMutate: async ({ body, mentions }) => {
+    mutationFn: async ({ files, ...comment }: { body: string; mentions: string[]; files: File[] }) => {
+      const sent: string[] = [];
+      try {
+        for (const file of files) sent.push((await uploadFile(key, number, file)).id);
+        return await api.comment(key, number, { ...comment, attachments: sent });
+      } catch (error) {
+        // The comment comes back to be sent again, with all its files.
+        await Promise.allSettled(sent.map((id) => api.deleteAttachment(key, id)));
+        throw error;
+      }
+    },
+    onMutate: async ({ body, mentions, files }) => {
       const id = pendingId();
-      const comment = { id, author_id: me.id, author_name: me.name, body: body.trim(), mentions, created_at: new Date().toISOString() };
+      const comment = { id, author_id: me.id, author_name: me.name, body: body.trim(), mentions, attachments: files.map((file) => waiting(file, me)), created_at: new Date().toISOString() };
       await changeNow<Comments>(client, queryKey, (data) => changeFirst(data, (items) => [comment, ...items]));
       return { id };
     },
@@ -275,7 +290,8 @@ export function useAddComment(key: ProjectPath, number: number, me: User) {
       client.setQueryData<Comments>(queryKey, (data) => data && changeFirst(data, (items) => items.filter((c) => c.id !== context?.id)));
     },
     onSettled: () => {
-      if (client.isMutating({ mutationKey: queryKey }) === 1) client.invalidateQueries({ queryKey });
+      if (client.isMutating({ mutationKey: queryKey }) !== 1) return;
+      for (const name of ["comments", "attachments", "activity"]) client.invalidateQueries({ queryKey: [name, key, number] });
     },
   });
 }

@@ -15,7 +15,20 @@ pub struct User {
     /// Version of the profile photo, or none. Absent on accounts made before photos existed.
     #[serde(default)]
     pub photo: Option<String>,
+    /// Whether they showed that the email address is theirs.
+    #[serde(default)]
+    pub verified: bool,
+    /// Whether they want news by email.
+    #[serde(default = "yes")]
+    pub mail_me: bool,
+    /// Who they are to the single sign-on service, once they have used it.
+    #[serde(default)]
+    pub sso: Option<String>,
     pub created_at: DateTime,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl User {
@@ -280,6 +293,9 @@ pub struct WorkItem {
     pub followers: Vec<ObjectId>,
     #[serde(default)]
     pub attachment_count: i64,
+    /// What it was called in the tool it was imported from.
+    #[serde(default)]
+    pub source: Option<String>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
@@ -405,6 +421,9 @@ pub struct Attachment {
     pub org_id: ObjectId,
     pub project_id: ObjectId,
     pub item_id: ObjectId,
+    /// The comment it was sent with, if any.
+    #[serde(default)]
+    pub comment_id: Option<ObjectId>,
     pub name: String,
     pub content_type: String,
     pub size: i64,
@@ -421,6 +440,17 @@ pub enum Reason {
     Mentioned,
     Commented,
     Moved,
+    /// Asked to review a pull request.
+    Review,
+    Approved,
+    /// A reviewer waits for changes.
+    Waiting,
+    Merged,
+    Closed,
+    /// A pipeline run did.
+    Failed,
+    /// A job waits to be let go to an environment.
+    Approval,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -437,8 +467,524 @@ pub struct Notification {
     pub reason: Reason,
     /// The comment, or the state an item moved to.
     pub detail: Option<String>,
+    /// What it is about, when that is not a work item: a name to show, and where it is
+    /// within the project's pages.
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub link: Option<String>,
     pub actor_id: ObjectId,
     pub actor_name: String,
     pub read: bool,
     pub created_at: DateTime,
+}
+
+/// Lets Git and other programs act as a person.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AccessToken {
+    /// SHA-256 of the token, as for sessions.
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub user_id: ObjectId,
+    pub name: String,
+    /// Without this it can only read.
+    pub can_write: bool,
+    pub created_at: DateTime,
+    pub last_used_at: Option<DateTime>,
+    pub expires_at: Option<DateTime>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Repo {
+    /// Also the name of its folder.
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub org_id: ObjectId,
+    pub project_id: ObjectId,
+    pub name: String,
+    pub description: String,
+    pub default_branch: String,
+    /// Bytes it takes up, as counted towards the organisation's storage.
+    pub size: i64,
+    /// Number of the newest pull request.
+    #[serde(default)]
+    pub last_pull: i64,
+    #[serde(default)]
+    pub rules: Vec<BranchRule>,
+    pub created_at: DateTime,
+}
+
+/// Protects branches: changes to them then go through a pull request.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BranchRule {
+    /// A branch, or all in a folder, such as "release/*".
+    pub branch: String,
+    /// Reviewers who must approve.
+    pub approvals: i32,
+    pub needs_item: bool,
+    pub needs_resolved: bool,
+    /// New commits take back all votes.
+    pub reset_on_push: bool,
+    /// The pipeline has to pass.
+    #[serde(default)]
+    pub needs_run: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PullStatus {
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Vote {
+    Approved,
+    /// Waits for changes.
+    Waiting,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Reviewer {
+    pub user_id: ObjectId,
+    pub vote: Option<Vote>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Pull {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub repo_id: ObjectId,
+    pub repo: String,
+    /// Counts up within the repository.
+    pub number: i64,
+    pub title: String,
+    pub description: String,
+    pub source: String,
+    pub target: String,
+    pub status: PullStatus,
+    pub draft: bool,
+    pub author_id: ObjectId,
+    pub author_name: String,
+    pub reviewers: Vec<Reviewer>,
+    /// Numbers of the work items it belongs to.
+    pub items: Vec<i64>,
+    pub comment_count: i64,
+    /// Newest commit of the source branch.
+    pub head: String,
+    /// The commit it started from, once it is closed. Worked out while it is open.
+    pub base: Option<String>,
+    pub merge_sha: Option<String>,
+    pub closed_by: Option<String>,
+    pub closed_at: Option<DateTime>,
+    pub created_at: DateTime,
+    pub updated_at: DateTime,
+}
+
+/// A line of code in a pull request.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Place {
+    pub path: String,
+    /// Whether the line is in the old version of the file.
+    pub old: bool,
+    pub line: i64,
+    /// What the line says, to notice when it is no longer the same.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PullComment {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub repo_id: ObjectId,
+    pub pull_id: ObjectId,
+    /// The comment it answers.
+    pub parent: Option<ObjectId>,
+    pub author_id: ObjectId,
+    pub author_name: String,
+    pub body: String,
+    pub mentions: Vec<ObjectId>,
+    pub place: Option<Place>,
+    pub resolved: bool,
+    pub created_at: DateTime,
+}
+
+impl User {
+    /// Stands in where the server itself has something to say. Never stored.
+    pub fn system(name: &str) -> Self {
+        Self {
+            id: ObjectId::new(),
+            name: name.into(),
+            email: String::new(),
+            password_hash: String::new(),
+            photo: None,
+            verified: false,
+            mail_me: false,
+            sso: None,
+            created_at: DateTime::now(),
+        }
+    }
+}
+
+/// How a run, a job or a step stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Progress {
+    /// For the jobs it needs.
+    Waiting,
+    /// For someone to let it go to its environment.
+    Approval,
+    /// For a runner.
+    Queued,
+    Running,
+    Passed,
+    Failed,
+    Canceled,
+    Skipped,
+}
+
+impl Progress {
+    pub fn is_finished(self) -> bool {
+        matches!(
+            self,
+            Self::Passed | Self::Failed | Self::Canceled | Self::Skipped
+        )
+    }
+}
+
+/// What set a run off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Trigger {
+    Push,
+    Pull,
+    Manual,
+}
+
+/// One time that a pipeline is carried out.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Run {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub org_id: ObjectId,
+    pub project_id: ObjectId,
+    pub repo_id: ObjectId,
+    pub repo: String,
+    /// Counts up within the project.
+    pub number: i64,
+    pub name: String,
+    /// What its commit is called.
+    pub title: String,
+    pub branch: String,
+    pub sha: String,
+    pub trigger: Trigger,
+    pub pull: Option<i64>,
+    pub status: Progress,
+    /// What is wrong with the pipeline file, when it cannot be carried out.
+    pub error: Option<String>,
+    pub started_by: ObjectId,
+    pub started_by_name: String,
+    pub created_at: DateTime,
+    pub finished_at: Option<DateTime>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StepState {
+    pub name: String,
+    pub status: Progress,
+    pub started_at: Option<DateTime>,
+    pub finished_at: Option<DateTime>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunJob {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub org_id: ObjectId,
+    pub project_id: ObjectId,
+    pub run_id: ObjectId,
+    /// Number of the run.
+    pub run: i64,
+    /// Where it comes in the file.
+    pub position: i32,
+    pub key: String,
+    pub needs: Vec<String>,
+    pub environment: Option<String>,
+    pub runs_on: Option<String>,
+    pub spec: crate::pipeline::JobSpec,
+    pub steps: Vec<StepState>,
+    pub status: Progress,
+    pub error: Option<String>,
+    pub approved_by: Option<String>,
+    pub runner_id: Option<ObjectId>,
+    pub runner: Option<String>,
+    /// SHA-256 of the password the runner clones with. Gone as soon as the job ends.
+    pub token: Option<String>,
+    pub log_bytes: i64,
+    pub queued_at: Option<DateTime>,
+    /// When the runner last reported.
+    pub heard_at: Option<DateTime>,
+    pub started_at: Option<DateTime>,
+    pub finished_at: Option<DateTime>,
+}
+
+/// A program on some computer that carries out jobs for an organisation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Runner {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub org_id: ObjectId,
+    pub name: String,
+    /// SHA-256 of its token.
+    pub token: String,
+    pub labels: Vec<String>,
+    pub version: String,
+    pub created_at: DateTime,
+    pub seen_at: Option<DateTime>,
+}
+
+/// A place that jobs deliver to, such as "production".
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Environment {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub name: String,
+    pub approvers: Vec<ObjectId>,
+    pub branches: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Secret {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub name: String,
+    pub environment: Option<String>,
+    /// Encrypted; see `vault.rs`.
+    pub value: Binary,
+    pub updated_at: DateTime,
+    pub updated_by: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeptFor {
+    Artifact,
+    Package,
+}
+
+/// A stored file that is not attached to a work item. Its contents have the same id.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Kept {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub org_id: ObjectId,
+    pub project_id: ObjectId,
+    pub kept_for: KeptFor,
+    /// For artifacts: where it came from.
+    pub run_id: Option<ObjectId>,
+    pub job: Option<String>,
+    /// For packages: what it belongs to.
+    pub package: Option<String>,
+    pub version: Option<String>,
+    pub name: String,
+    pub size: i64,
+    pub sha256: String,
+    pub added_by: String,
+    pub created_at: DateTime,
+    pub expires_at: Option<DateTime>,
+}
+
+/// A page of the wiki.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WikiPage {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub title: String,
+    pub body: String,
+    pub parent: Option<ObjectId>,
+    /// Pages with the same parent are shown in this order.
+    pub position: f64,
+    pub rev: i64,
+    pub updated_at: DateTime,
+    pub updated_by_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PageVersion {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub page_id: ObjectId,
+    pub rev: i64,
+    pub title: String,
+    pub body: String,
+    pub by_name: String,
+    pub at: DateTime,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestStep {
+    pub action: String,
+    #[serde(default)]
+    pub expected: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestCase {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub number: i64,
+    pub title: String,
+    /// The part of the product it is about. Empty when nobody said.
+    pub area: String,
+    pub steps: Vec<TestStep>,
+    /// Numbers of the work items it checks.
+    pub items: Vec<i64>,
+    pub rev: i64,
+    pub updated_at: DateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Passed,
+    Failed,
+    /// Could not be tried because of something else.
+    Blocked,
+    Skipped,
+}
+
+/// One case in a test run, as it was when the run began.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestResult {
+    pub case_id: ObjectId,
+    pub number: i64,
+    pub title: String,
+    pub area: String,
+    pub steps: Vec<TestStep>,
+    pub outcome: Option<Outcome>,
+    pub note: String,
+    pub bug: Option<i64>,
+    pub by_name: Option<String>,
+    pub at: Option<DateTime>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestRun {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub number: i64,
+    pub name: String,
+    pub open: bool,
+    pub created_by_name: String,
+    pub created_at: DateTime,
+    pub results: Vec<TestResult>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PackageKind {
+    Npm,
+    /// Any files.
+    Files,
+}
+
+/// One version of a package. Its files are in `kept`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Package {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub kind: PackageKind,
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    /// What npm keeps about the version, as JSON.
+    pub about: Option<String>,
+    /// Names such as "latest" that stand for this version.
+    pub tags: Vec<String>,
+    pub added_by: String,
+    pub created_at: DateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Purpose {
+    /// Setting a new password.
+    Reset,
+    /// Showing that an address is theirs.
+    Confirm,
+}
+
+/// Behind a link that was sent by email.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MailToken {
+    /// SHA-256 of the token in the link, as for sessions.
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub user_id: ObjectId,
+    /// Where it was sent. Worth nothing once they have another address.
+    pub email: String,
+    pub purpose: Purpose,
+    pub expires_at: DateTime,
+}
+
+/// A single sign-on that has begun and is not finished.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SsoState {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub verifier: String,
+    pub nonce: String,
+    /// Page to go to afterwards.
+    pub next: String,
+    pub expires_at: DateTime,
+}
+
+/// An address that is told about changes in a project.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Hook {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub project_id: ObjectId,
+    pub url: String,
+    /// Signs what is sent. Encrypted; see `vault.rs`.
+    pub secret: Binary,
+    pub events: Vec<String>,
+    pub active: bool,
+    pub created_at: DateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeliveryStatus {
+    Waiting,
+    Sent,
+    /// Given up after several tries.
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Delivery {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub hook_id: ObjectId,
+    pub project_id: ObjectId,
+    pub event: String,
+    pub body: String,
+    pub status: DeliveryStatus,
+    pub tries: i32,
+    pub next_at: DateTime,
+    /// What came back last.
+    pub answer: Option<String>,
+    pub at: DateTime,
 }

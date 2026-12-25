@@ -5,19 +5,22 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "../api";
-import type { User } from "../api";
+import type { Me, User } from "../api";
 import { changeNow } from "../pending";
 import { preparePhoto } from "../photo";
 import { ErrorText, Field, Modal, Person } from "../ui";
+import { useServerSettings } from "./SignIn";
 
-export function ProfileDialog({ me, onClose }: { me: User; onClose: () => void }) {
+export function ProfileDialog({ me: shown, onClose }: { me: User; onClose: () => void }) {
   const client = useQueryClient();
   const picker = useRef<HTMLInputElement>(null);
-  const saved = (user: User) => {
+  const settings = useServerSettings().data;
+  const me = { verified: true, mail_me: false, has_password: true, ...shown, ...client.getQueryData<Me>(["me"]) };
+  const saved = (user: Me) => {
     client.setQueryData(["me"], user);
     for (const name of ["project", "org"]) client.invalidateQueries({ queryKey: [name] });
   };
-  const change = (fields: Partial<User>) => changeNow<User>(client, ["me"], (old) => ({ ...old, ...fields }));
+  const change = (fields: Partial<Me>) => changeNow<Me>(client, ["me"], (old) => ({ ...old, ...fields }));
   const upload = useMutation({
     mutationFn: api.uploadPhoto,
     onMutate: async (photo: Blob) => {
@@ -36,10 +39,16 @@ export function ProfileDialog({ me, onClose }: { me: User; onClose: () => void }
     onError: (_error, _none, undo) => undo?.(),
   });
   const rename = useMutation({
-    mutationFn: api.rename,
+    mutationFn: (name: string) => api.updateMe({ name }),
     onMutate: (name) => change({ name }),
     onSuccess: (user) => { saved(user); toast.success("Name saved"); },
     onError: (_error, _name, undo) => undo?.(),
+  });
+  const mailMe = useMutation({
+    mutationFn: (mail_me: boolean) => api.updateMe({ mail_me }),
+    onMutate: (mail_me) => change({ mail_me }),
+    onSuccess: saved,
+    onError: (error, _on, undo) => { toast.error(error.message); undo?.(); },
   });
   const password = useMutation({ mutationFn: api.changePassword });
   const photoError = prepare.error ?? upload.error ?? remove.error;
@@ -91,7 +100,14 @@ export function ProfileDialog({ me, onClose }: { me: User; onClose: () => void }
         {rename.isError && <ErrorText>{rename.error.message}</ErrorText>}
       </form>
 
-      <form onSubmit={onPassword} className="grid gap-3 border-t pt-4">
+      {settings?.mail && (
+        <label className="flex items-start gap-2 border-t pt-4">
+          <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={me.mail_me} onChange={(e) => mailMe.mutate(e.target.checked)} />
+          <span>Email me about what I have not seen <span className="block text-muted-foreground">Only after a few minutes, and never the same thing twice.{!me.verified && " Confirm your address first."}</span></span>
+        </label>
+      )}
+
+      {me.has_password && settings?.passwords !== false && <form onSubmit={onPassword} className="grid gap-3 border-t pt-4">
         {/* Lets password managers know which account this is for. */}
         <input type="email" name="email" value={me.email} readOnly hidden autoComplete="username" />
         <div className="grid gap-3 sm:grid-cols-2">
@@ -100,7 +116,7 @@ export function ProfileDialog({ me, onClose }: { me: User; onClose: () => void }
         </div>
         {password.isError && <ErrorText>{password.error.message}</ErrorText>}
         <Button type="submit" variant="outline" className="justify-self-end" pending={password.isPending}>Change password</Button>
-      </form>
+      </form>}
     </Modal>
   );
 }

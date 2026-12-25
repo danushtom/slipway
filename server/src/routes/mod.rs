@@ -1,18 +1,32 @@
 mod accounts;
 mod attachments;
+mod audit;
 mod dashboards;
+mod deploy;
 mod discussion;
 mod events;
+pub mod git_http;
+mod hooks;
+mod import;
 mod invitations;
 mod items;
 mod notifications;
 mod orgs;
+mod packages;
+mod pages;
 mod photos;
 mod planning;
 mod projects;
+pub mod pulls;
 mod queries;
 mod ranking;
+mod repos;
+pub mod runner;
+mod runs;
 mod sprints;
+pub mod sso;
+mod tests;
+mod tokens;
 mod workflow;
 
 use std::time::Duration;
@@ -49,6 +63,29 @@ pub fn router() -> Router<AppState> {
             "/orgs/{org}/projects/{key}/attachments/{id}",
             get(attachments::download).delete(attachments::remove),
         )
+        .route(
+            "/orgs/{org}/projects/{key}/runs/{number}/artifacts/{id}",
+            get(runs::artifact),
+        )
+        .route("/runner/jobs/{id}/artifacts", put(runner::keep))
+        .route(
+            "/orgs/{org}/projects/{key}/files/{name}/{version}/{file}",
+            get(packages::get_file).put(packages::put_file),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/npm/{name}",
+            get(packages::npm_about)
+                .put(packages::npm_publish)
+                // The contents arrive as text, which takes up a third more.
+                .layer(DefaultBodyLimit::max(
+                    packages::MAX_NPM / 3 * 4 + 1024 * 1024,
+                )),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/npm/{name}/-/{file}",
+            get(packages::npm_download),
+        )
+        .route("/runner/jobs/{id}/artifacts/{file}", get(runner::input))
         .layer(within(15 * 60));
     let rest = Router::new()
         .route("/events", get(events::stream))
@@ -66,8 +103,207 @@ pub fn router() -> Router<AppState> {
         .route("/auth/signup", post(accounts::sign_up))
         .route("/auth/login", post(accounts::sign_in))
         .route("/auth/logout", post(accounts::sign_out))
-        .route("/me", get(accounts::me).patch(accounts::rename))
+        .route("/me", get(accounts::me).patch(accounts::update))
         .route("/me/password", post(accounts::change_password))
+        .route("/runner/claim", post(runner::claim))
+        .route("/runner/jobs/{id}/report", post(runner::report))
+        .route("/runner/jobs/{id}/finish", post(runner::finish))
+        .route(
+            "/orgs/{org}/runners",
+            get(deploy::runners).post(deploy::add_runner),
+        )
+        .route("/orgs/{org}/runners/{id}", delete(deploy::remove_runner))
+        .route(
+            "/orgs/{org}/projects/{key}/runs",
+            get(runs::list).post(runs::create),
+        )
+        .route("/orgs/{org}/projects/{key}/runs/{number}", get(runs::show))
+        .route(
+            "/orgs/{org}/projects/{key}/runs/{number}/again",
+            post(runs::again),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/runs/{number}/stop",
+            post(runs::stop),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/runs/{number}/jobs/{job}/log",
+            get(runs::log),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/runs/{number}/jobs/{job}/decision",
+            post(runs::decide),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/environments",
+            get(deploy::environments),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/environments/{name}",
+            put(deploy::set_environment).delete(deploy::remove_environment),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/secrets",
+            get(deploy::secrets).post(deploy::set_secret),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/secrets/{name}",
+            delete(deploy::remove_secret),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/pages",
+            get(pages::list).post(pages::create),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/pages/search",
+            get(pages::search),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/pages/{id}",
+            get(pages::show).patch(pages::update).delete(pages::remove),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/pages/{id}/versions",
+            get(pages::versions),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/pages/{id}/versions/{rev}",
+            get(pages::one_version),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/tests",
+            get(tests::cases).post(tests::create_case),
+        )
+        .route("/orgs/{org}/projects/{key}/tests/areas", get(tests::areas))
+        .route(
+            "/orgs/{org}/projects/{key}/tests/{number}",
+            put(tests::update_case).delete(tests::remove_case),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/test-runs",
+            get(tests::test_runs).post(tests::create_run),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/test-runs/{number}",
+            get(tests::show_run)
+                .patch(tests::update_run)
+                .delete(tests::remove_run),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/test-runs/{number}/results/{case}",
+            put(tests::set_result),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/packages",
+            get(packages::list).delete(packages::remove),
+        )
+        .route("/settings", get(accounts::settings))
+        .route("/auth/forgot", post(accounts::forgot_password))
+        .route("/auth/reset", post(accounts::reset_password))
+        .route("/auth/confirm", post(accounts::confirm))
+        .route("/auth/sso/start", get(sso::start))
+        .route("/auth/sso/callback", get(sso::callback))
+        .route("/me/confirm", post(accounts::send_confirmation))
+        .route("/orgs/{org}/audit", get(audit::list))
+        .route(
+            "/orgs/{org}/projects/{key}/hooks",
+            get(hooks::list).post(hooks::create),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/hooks/{id}",
+            put(hooks::update).delete(hooks::remove),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/hooks/{id}/ping",
+            post(hooks::ping),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/hooks/{id}/deliveries/{delivery}/again",
+            post(hooks::again),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/import",
+            // A batch can hold long descriptions and many comments.
+            post(import::import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route("/me/tokens", get(tokens::list).post(tokens::create))
+        .route("/me/tokens/{id}", delete(tokens::remove))
+        .route(
+            "/orgs/{org}/projects/{key}/repos",
+            get(repos::list).post(repos::create),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}",
+            get(repos::show).patch(repos::update).delete(repos::remove),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/versions",
+            get(repos::versions),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/tree",
+            get(repos::tree),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/file",
+            get(repos::file),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/raw",
+            get(repos::raw),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/commits",
+            get(repos::commits),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/commits/{sha}",
+            get(repos::commit),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/items/{number}/code",
+            get(repos::links),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/branches",
+            post(repos::create_branch).delete(repos::delete_branch),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/compare",
+            get(pulls::compare),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/pulls",
+            get(pulls::list).post(pulls::create),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/pulls/{number}",
+            get(pulls::show).patch(pulls::update),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/pulls/{number}/files",
+            get(pulls::files),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/pulls/{number}/commits",
+            get(pulls::commits),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/pulls/{number}/vote",
+            post(pulls::vote),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/pulls/{number}/merge",
+            post(pulls::merge),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/pulls/{number}/comments",
+            get(pulls::comments).post(pulls::add_comment),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/repos/{repo}/pulls/{number}/comments/{id}",
+            patch(pulls::resolve).delete(pulls::remove_comment),
+        )
         .route(
             "/me/photo",
             put(photos::upload)
@@ -245,7 +481,7 @@ fn object_id(value: &str, label: &str) -> ApiResult<ObjectId> {
     ObjectId::parse_str(value).map_err(|_| bad(format!("{label} is not a valid id.")))
 }
 
-fn iso(time: DateTime) -> String {
+pub fn iso(time: DateTime) -> String {
     time.try_to_rfc3339_string().unwrap_or_default()
 }
 

@@ -5,9 +5,9 @@ use futures_util::TryStreamExt;
 use mongodb::bson::{DateTime, doc, oid::ObjectId, to_bson, to_document};
 use serde::{Deserialize, Serialize};
 
-use super::{Body, Path, object_id, text};
+use super::{Body, Path, object_id, orgs::person_name, text};
 use crate::{
-    AppState,
+    AppState, audit,
     auth::{Access, CurrentUser, org_for, project_access},
     db::{Db, ITEMS, NOTIFICATIONS, ORGS, Op, PROJECTS, PURGES},
     error::{ApiError, ApiResult, bad},
@@ -203,6 +203,7 @@ pub async fn create(
     db.write_all(&[
         Op::UpdateOne(ORGS, room, doc! { "$inc": { "project_count": 1_i64 } }),
         Op::Insert(PROJECTS, to_document(&project)?),
+        audit::note(org.id, &user, "project.created", &project.key),
         live::project_changed(org.id, project.id),
     ])
     .await?;
@@ -279,12 +280,18 @@ pub async fn remove(
                 doc! { "$inc": { "project_count": -1_i64 } },
             ),
             Op::Insert(PURGES, doc! { "_id": id }),
+            audit::note(
+                access.project.org_id,
+                &user,
+                "project.deleted",
+                &access.project.key,
+            ),
             live::project_changed(access.project.org_id, id),
         ])
         .await?;
     // In a task of its own, so that a dropped connection does not cut it short.
-    let db = state.db.clone();
-    let purge = tokio::spawn(async move { db.purge_project(id).await });
+    let (db, git) = (state.db.clone(), state.git.clone());
+    let purge = tokio::spawn(async move { db.purge_project(&git, id).await });
     if let Ok(Err(error)) = purge.await {
         tracing::error!(
             ?error,
@@ -372,6 +379,27 @@ async fn save_members(
         Op::UpdateOne(PROJECTS, filter, update),
         live::project_changed(project.org_id, project.id),
     ];
+    if let Some(removed) = removed {
+        let target = format!("{} from {}", person_name(db, removed).await?, project.key);
+        ops.push(audit::note(project.org_id, user, "project.removed", target));
+    }
+    for member in members.iter().filter(|m| {
+        !project
+            .members
+            .iter()
+            .any(|old| old.user_id == m.user_id && old.role == m.role)
+    }) {
+        let (name, role) = (
+            person_name(db, member.user_id).await?,
+            to_bson(&member.role)?,
+        );
+        let target = format!(
+            "{name} in {} as {}",
+            project.key,
+            role.as_str().unwrap_or_default()
+        );
+        ops.push(audit::note(project.org_id, user, "project.access", target));
+    }
     if let Some(removed) = removed {
         ops.push(Op::UpdateMany(
             ITEMS,

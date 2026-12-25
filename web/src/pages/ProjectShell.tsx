@@ -1,26 +1,28 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { Link, Outlet, useLocation, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import { api } from "../api";
+import { cn } from "@/lib/utils";
+import { api, uploadFile } from "../api";
 import type { ItemFields, Kind, Project, ProjectPath, Sprint, User } from "../api";
 import { ProjectProvider, useCreateItem } from "../data";
 import type { NewItemFields, ProjectContext } from "../data";
 import { sortSprints } from "../dates";
+import { AttachButton, WaitingFiles, useWaitingFiles } from "../files";
 import { useToday } from "../hooks";
 import { ProjectSkeleton } from "../loading";
+import { MentionBox } from "../MentionBox";
+import { mentionedIn } from "../mentions";
 import { SearchSelect, kindOptions, memberOptions, sprintOptions } from "../SearchSelect";
+import { SideNav, sectionsFor } from "../SideNav";
 import { TabNav } from "../TabNav";
 import { Field, Modal, ProjectKey, itemName, useCloseModal } from "../ui";
 import { ItemPanel } from "./ItemPanel";
 import { useRememberOrg } from "./OrgShell";
 import { TopBar } from "./TopBar";
-
-const TABS: [string, string][] = [["board", "Board"], ["backlog", "Backlog"], ["sprints", "Sprints"], ["queries", "Queries"], ["dashboard", "Dashboard"], ["people", "People"]];
 
 let drafts = 0;
 
@@ -28,7 +30,7 @@ interface NewItemProps {
   project: Project;
   sprints: Sprint[];
   defaults: Partial<ItemFields>;
-  onSubmit: (item: NewItemFields) => void;
+  onSubmit: (item: NewItemFields, files: File[]) => void;
 }
 
 function NewItemForm(props: NewItemProps) {
@@ -36,6 +38,8 @@ function NewItemForm(props: NewItemProps) {
   const [kind, setKind] = useState<Kind>(props.defaults.type ?? "story");
   const [assignee, setAssignee] = useState(props.defaults.assignee_id ?? "");
   const [sprint, setSprint] = useState(props.defaults.sprint_id ?? "");
+  const [description, setDescription] = useState(props.defaults.description ?? "");
+  const { files, setFiles, add, dropping, target } = useWaitingFiles();
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
@@ -44,14 +48,15 @@ function NewItemForm(props: NewItemProps) {
       ...props.defaults,
       type: kind,
       title: read("title"),
-      description: read("description"),
+      description,
+      mentions: mentionedIn(description, props.project.members),
       assignee_id: assignee || null,
       sprint_id: sprint || null,
-    });
+    }, files);
     close();
   }
   return (
-      <form onSubmit={onSubmit} className="grid gap-4">
+      <form onSubmit={onSubmit} className={cn("grid gap-4 rounded-lg transition-shadow duration-150", dropping && "ring-2 ring-primary ring-offset-8")} {...target}>
         <Field label="Title"><Input name="title" defaultValue={props.defaults.title} required maxLength={200} /></Field>
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Type">
@@ -70,8 +75,14 @@ function NewItemForm(props: NewItemProps) {
             />
           </Field>
         </div>
-        <Field label="Description (optional)"><Textarea name="description" defaultValue={props.defaults.description} rows={5} maxLength={20000} /></Field>
-        <Button type="submit" className="justify-self-end">Create item</Button>
+        <Field label="Description (optional)">
+          <MentionBox rows={5} maxLength={20000} placeholder="Type @ to mention someone." value={description} people={props.project.members} onChange={setDescription} />
+        </Field>
+        <WaitingFiles files={files} onRemove={(file) => setFiles((all) => all.filter((f) => f !== file))} />
+        <div className="flex items-center justify-between gap-2">
+          <AttachButton onFiles={add} />
+          <Button type="submit">Create item</Button>
+        </div>
       </form>
   );
 }
@@ -83,9 +94,23 @@ export function ProjectShell({ me }: { me: User }) {
   const path: ProjectPath = `${org}/${key}`;
   const [params, setParams] = useSearchParams();
   const today = useToday();
-  const { pathname } = useLocation();
+  // The pages below this one, such as those of a repository, change without a new entrance.
+  const section = useLocation().pathname.split("/").slice(0, 6).join("/");
   const [draft, setDraft] = useState<{ id: number; values: Partial<ItemFields> } | null>(null);
   const create = useCreateItem(path);
+  const client = useQueryClient();
+  const sendFiles = useMutation({
+    mutationFn: async ({ number, files }: { number: number; files: File[] }) => {
+      for (const file of files) {
+        await uploadFile(path, number, file).catch((error: Error) => toast.error(`${file.name} was not attached: ${error.message}`));
+      }
+    },
+    onSettled: (_none, _error, { number, files }) => {
+      if (files.length === 0) return;
+      client.invalidateQueries({ queryKey: ["attachments", path, number] });
+      client.invalidateQueries({ queryKey: ["items", path] });
+    },
+  });
   const project = useQuery({ queryKey: ["project", path], queryFn: () => api.project(path) });
   const sprints = useQuery({ queryKey: ["sprints", path], queryFn: () => api.sprints(path) });
   useRememberOrg(project.data && org);
@@ -117,13 +142,16 @@ export function ProjectShell({ me }: { me: User }) {
   }
   const newItem = (values: Partial<ItemFields> = {}) => setDraft({ id: ++drafts, values });
   /** The form closes at once. If the server refuses the item, it comes back as it was. */
-  function createItem(values: NewItemFields) {
+  function createItem(values: NewItemFields, files: File[]) {
     create.mutate(values, {
-      onSuccess: (item) =>
-        toast.success(`${itemName(path, item.number)} created`, { action: { label: "Open", onClick: () => setItem(item.number) } }),
+      onSuccess: (item) => {
+        sendFiles.mutate({ number: item.number, files });
+        toast.success(`${itemName(path, item.number)} created`, { action: { label: "Open", onClick: () => setItem(item.number) } });
+      },
       onError: () => newItem(values),
     });
   }
+  const isAdmin = project.data.role === "admin";
   const context: ProjectContext = {
     me,
     project: project.data,
@@ -136,13 +164,16 @@ export function ProjectShell({ me }: { me: User }) {
 
   return (
     <ProjectProvider value={context}>
-    <div className="flex h-dvh flex-col">
+    {/* Clipped, or the window gets scrollbars for a moment while a page slides in. */}
+    <div className="flex h-dvh flex-col overflow-hidden">
       <TopBar me={me} org={org}>
         <span className="flex min-w-0 items-center gap-2"><ProjectKey>{key}</ProjectKey><span className="truncate max-sm:sr-only">{project.data.name}</span></span>
-        <TabNav label="Project" tabs={project.data.role === "admin" ? [...TABS, ["settings", "Settings"]] : TABS} />
+        {/* On a narrow screen there is no room for the menu at the side. */}
+        <div className="contents lg:hidden"><TabNav label="Project" tabs={sectionsFor(isAdmin).flat().map(({ path: to, label }) => [to, label])} /></div>
       </TopBar>
       <div className="flex min-h-0 flex-1">
-        <main key={pathname} id="main" tabIndex={-1} className="relative flex animate-in duration-200 fade-in-0 slide-in-from-bottom-1 min-w-0 flex-1 flex-col overflow-auto p-4 outline-none"><Outlet /></main>
+        <SideNav isAdmin={isAdmin} />
+        <main key={section} id="main" tabIndex={-1} className="relative flex animate-in duration-200 fade-in-0 slide-in-from-bottom-1 min-w-0 flex-1 flex-col overflow-auto p-4 outline-none"><Outlet /></main>
         {Number.isInteger(open) && open > 0 && (
           <ItemPanel key={`${path}-${open}`} number={open} context={context} onClose={closeItem} />
         )}

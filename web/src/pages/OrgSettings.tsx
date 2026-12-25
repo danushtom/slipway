@@ -8,6 +8,7 @@ import { api } from "../api";
 import type { Org } from "../api";
 import { useTitle } from "../hooks";
 import { changeNow } from "../pending";
+import { Runners } from "../Runners";
 import { ConfirmButton, Field, PageHead } from "../ui";
 import { useOrg } from "./OrgShell";
 
@@ -52,6 +53,7 @@ export function OrgSettings() {
         <Button type="submit" variant="outline">Save name</Button>
       </form>
       <p className="mt-3 text-muted-foreground">Web address: {window.location.host}/o/{org.slug}</p>
+      <div className="mt-10"><Runners org={org.slug} /></div>
       {isOwner && (
         <section className="mt-10 grid justify-items-start gap-2 border-t pt-6">
           <h2 className="text-base font-medium">Delete organisation</h2>

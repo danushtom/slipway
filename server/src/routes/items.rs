@@ -7,7 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::{
-    Body, Path, Query, cut_page, escape_regex, iso, object_id,
+    Body, Path, Query, cut_page,
+    discussion::mentioned,
+    escape_regex, iso, object_id,
     ranking::{self, Place},
     text,
 };
@@ -17,7 +19,7 @@ use crate::{
     db::{ACTIVITY, ATTACHMENTS, COMMENTS, Db, ITEMS, NOTIFICATIONS, ORGS, Op},
     error::{ApiError, ApiResult, bad},
     ledger, live,
-    models::{Activity, Attachment, Change, Kind, Project, Reason, Role, User, WorkItem},
+    models::{Activity, Attachment, Category, Change, Kind, Project, Reason, Role, User, WorkItem},
     notify::notify,
     workflow::{field_value, show_value},
 };
@@ -136,6 +138,9 @@ pub struct NewItem {
     title: String,
     #[serde(default)]
     description: String,
+    /// Ids of people the description names as "@Their Name".
+    #[serde(default)]
+    mentions: Vec<String>,
     /// The project's first state if left out.
     state: Option<String>,
     #[serde(default)]
@@ -155,6 +160,9 @@ pub struct ItemPatch {
     rev: i64,
     title: Option<String>,
     description: Option<String>,
+    /// Ids of people the new description names as "@Their Name".
+    #[serde(default)]
+    mentions: Vec<String>,
     #[serde(rename = "type")]
     kind: Option<Kind>,
     state: Option<String>,
@@ -295,6 +303,7 @@ pub async fn create(
         rev: 1,
         followers: vec![user.id],
         attachment_count: 0,
+        source: None,
         created_at: now,
         updated_at: now,
     };
@@ -302,7 +311,13 @@ pub async fn create(
         check_parent(db, project.id, item.kind, parent).await?;
     }
     let assigned = item.assignee_id.filter(|id| *id != user.id);
-    item.followers.extend(assigned);
+    let mentions = mentioned(db, &input.mentions, &item.description).await?;
+    // Everyone involved hears what happens next, each once.
+    for id in assigned.iter().chain(&mentions) {
+        if !item.followers.contains(id) {
+            item.followers.push(*id);
+        }
+    }
     // Taken last, so input that fails validation does not leave a gap in the numbers.
     item.number = db.next_number(project.id).await?;
     let mut ops = vec![
@@ -311,7 +326,16 @@ pub async fn create(
         live::item_changed(project.id, item.number),
     ];
     ops.extend(ledger::record(None, Some(&item)));
-    let people = assigned.map(|id| (id, Reason::Assigned));
+    let named: Vec<ObjectId> = item
+        .followers
+        .iter()
+        .copied()
+        .filter(|id| mentions.contains(id))
+        .collect();
+    ops.extend(tell_named(db, &project, &item, &user, &named).await?);
+    let people = assigned
+        .filter(|id| !named.contains(id))
+        .map(|id| (id, Reason::Assigned));
     ops.extend(notify(db, &project, &item, &user, people, None).await?);
     db.write_all(&ops).await?;
     Ok((StatusCode::CREATED, Json((&item).into())))
@@ -437,7 +461,11 @@ pub async fn update(
         check_children(db, project.id, &new).await?;
     }
     if !changes.0.is_empty() {
-        save(db, &project, &old, &mut new, &user, changes.0).await?;
+        // Someone who was named before has heard about it already.
+        let old_names = mentioned(db, &input.mentions, &old.description).await?;
+        let mut named = mentioned(db, &input.mentions, &new.description).await?;
+        named.retain(|id| !old_names.contains(id));
+        save(db, &project, &old, &mut new, &user, changes.0, &named).await?;
     }
     detail(db, new, &user).await
 }
@@ -482,7 +510,7 @@ pub async fn reposition(
         let mut changes = Changes::default();
         let old = item.clone();
         change_state(&project, &mut item, &input.state, &mut changes)?;
-        save(db, &project, &old, &mut item, &user, changes.0).await?;
+        save(db, &project, &old, &mut item, &user, changes.0, &[]).await?;
     }
     Ok(Json((&item).into()))
 }
@@ -735,6 +763,29 @@ pub fn activity(item: &WorkItem, user: &User, changes: Vec<Change>) -> Activity 
     }
 }
 
+/// Moves an item to the first finished state its workflow lets it go to.
+pub async fn finish(db: &Db, project: &Project, user: &User, number: i64) -> ApiResult<()> {
+    let old = find(db, project.id, number).await?;
+    if old.category == Category::Done {
+        return Ok(());
+    }
+    let done = project
+        .states
+        .iter()
+        .filter(|state| state.category == Category::Done);
+    let Some(state) = done
+        .into_iter()
+        .find(|s| project.moved_to(&old.state, &s.id).is_ok())
+    else {
+        return Err(bad(
+            "The workflow does not let this item be finished from here.",
+        ));
+    };
+    let (mut item, mut changes) = (old.clone(), Changes::default());
+    change_state(project, &mut item, &state.id, &mut changes)?;
+    save(db, project, &old, &mut item, user, changes.0, &[]).await
+}
+
 /// Saves an edited item together with its history entry and everything that follows from the
 /// change, provided nobody saved a newer revision since `old` was read.
 async fn save(
@@ -744,6 +795,7 @@ async fn save(
     item: &mut WorkItem,
     user: &User,
     changes: Vec<Change>,
+    named: &[ObjectId],
 ) -> ApiResult<()> {
     let mut people = Vec::new();
     let assigned = item.assignee_id.filter(|id| Some(*id) != old.assignee_id);
@@ -763,9 +815,10 @@ async fn save(
         set.remove(field);
     }
     let mut update = doc! { "$set": set };
-    if let Some(id) = assigned {
-        update.insert("$addToSet", doc! { "followers": id });
-        item.followers.push(id);
+    let joining: Vec<ObjectId> = assigned.iter().chain(named).copied().collect();
+    if !joining.is_empty() {
+        update.insert("$addToSet", doc! { "followers": { "$each": &joining } });
+        item.followers.extend(joining);
     }
     let entry = activity(item, user, changes);
     let mut ops = vec![
@@ -774,8 +827,31 @@ async fn save(
         live::item_changed(project.id, item.number),
     ];
     ops.extend(ledger::record(Some(old), Some(item)));
+    ops.extend(tell_named(db, project, item, user, named).await?);
+    people.retain(|(id, _)| !named.contains(id));
     ops.extend(notify(db, project, item, user, people, detail).await?);
     db.write_all(&ops).await
+}
+
+/// Notifications for people the description names, with the part around the first name.
+async fn tell_named(
+    db: &Db,
+    project: &Project,
+    item: &WorkItem,
+    user: &User,
+    named: &[ObjectId],
+) -> ApiResult<Vec<Op>> {
+    let text = &item.description;
+    let at = text.find('@').map_or(0, |at| {
+        text[..at]
+            .char_indices()
+            .rev()
+            .take(80)
+            .last()
+            .map_or(at, |(i, _)| i)
+    });
+    let people = named.iter().map(|id| (*id, Reason::Mentioned));
+    notify(db, project, item, user, people, Some(&text[at..])).await
 }
 
 /// Moves an item to another state, if the workflow allows it.
@@ -835,7 +911,7 @@ fn set_fields(
 
 // ---- Validation ----
 
-fn priority(value: i32) -> ApiResult<i32> {
+pub fn priority(value: i32) -> ApiResult<i32> {
     if (1..=4).contains(&value) {
         Ok(value)
     } else {
@@ -843,7 +919,7 @@ fn priority(value: i32) -> ApiResult<i32> {
     }
 }
 
-fn points(value: Option<f64>) -> ApiResult<Option<f64>> {
+pub fn points(value: Option<f64>) -> ApiResult<Option<f64>> {
     match value {
         Some(p) if !(0.0..=MAX_POINTS).contains(&p) => {
             Err(bad(format!("Points must be from 0 to {MAX_POINTS}.")))
@@ -853,7 +929,7 @@ fn points(value: Option<f64>) -> ApiResult<Option<f64>> {
 }
 
 /// Lowercases, removes duplicates and sorts, so "UI" and "ui" are the same tag.
-fn tags(values: Vec<String>) -> ApiResult<Vec<String>> {
+pub fn tags(values: Vec<String>) -> ApiResult<Vec<String>> {
     let tags = values
         .iter()
         .map(|t| text(t, "Tag", 1, 30).map(|t| t.to_lowercase()))
@@ -864,7 +940,7 @@ fn tags(values: Vec<String>) -> ApiResult<Vec<String>> {
     Ok(tags.into_iter().collect())
 }
 
-fn assignee(project: &Project, id: Option<&str>) -> ApiResult<Option<ObjectId>> {
+pub fn assignee(project: &Project, id: Option<&str>) -> ApiResult<Option<ObjectId>> {
     let Some(id) = id else { return Ok(None) };
     let id = object_id(id, "Assignee")?;
     if !project.members.iter().any(|m| m.user_id == id) {
@@ -873,7 +949,7 @@ fn assignee(project: &Project, id: Option<&str>) -> ApiResult<Option<ObjectId>> 
     Ok(Some(id))
 }
 
-async fn sprint(
+pub async fn sprint(
     db: &Db,
     project: &Project,
     id: Option<&str>,
@@ -887,7 +963,7 @@ async fn sprint(
         .ok_or_else(|| bad("That sprint does not exist in this project."))
 }
 
-async fn check_parent(db: &Db, project_id: ObjectId, kind: Kind, parent: i64) -> ApiResult<()> {
+pub async fn check_parent(db: &Db, project_id: ObjectId, kind: Kind, parent: i64) -> ApiResult<()> {
     let parent = db
         .items()
         .find_one(doc! { "project_id": project_id, "number": parent })

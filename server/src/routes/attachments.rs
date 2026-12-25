@@ -5,16 +5,12 @@ use axum::{
     Json,
     body::Body as RawBody,
     extract::State,
-    http::{
-        HeaderMap, HeaderName, StatusCode,
-        header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE},
-    },
-    response::IntoResponse,
+    http::{HeaderMap, StatusCode},
+    response::Response,
 };
-use futures_util::{AsyncWriteExt, StreamExt, TryStreamExt};
-use mongodb::bson::{Bson, DateTime, doc, oid::ObjectId, to_document};
+use futures_util::TryStreamExt;
+use mongodb::bson::{DateTime, doc, to_document};
 use serde::{Deserialize, Serialize};
-use tokio_util::{compat::FuturesAsyncReadCompatExt, io::ReaderStream};
 
 use super::{
     Path, Query, iso,
@@ -26,11 +22,11 @@ use super::{
 use crate::{
     AppState,
     auth::{CurrentUser, project_for},
-    db::{ACTIVITY, ATTACHMENTS, ITEMS, ORGS, Op},
+    db::{ACTIVITY, ATTACHMENTS, ITEMS, Op},
     error::{ApiError, ApiResult, bad},
     live,
     models::{Attachment, Change, Role},
-    plans::megabytes,
+    store::{self, give_back},
 };
 
 const MAX_BYTES: i64 = 25 * 1024 * 1024;
@@ -44,6 +40,8 @@ pub struct AttachmentView {
     size: i64,
     /// Whether browsers can safely show it in the page.
     is_image: bool,
+    /// The comment it belongs to, if it came with one.
+    comment_id: Option<String>,
     uploaded_by: String,
     created_at: String,
 }
@@ -53,6 +51,7 @@ impl From<Attachment> for AttachmentView {
         Self {
             id: a.id.to_hex(),
             is_image: a.content_type.starts_with("image/"),
+            comment_id: a.comment_id.map(|id| id.to_hex()),
             name: a.name,
             size: a.size,
             uploaded_by: a.uploaded_by_name,
@@ -112,86 +111,23 @@ pub async fn upload(
             "An item can have at most {MAX_PER_ITEM} files."
         )));
     }
-    let too_big = || bad(format!("A file can be up to {}.", megabytes(MAX_BYTES)));
-    let declared: i64 = headers
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok()?.parse().ok())
-        .unwrap_or(0);
-    if declared > MAX_BYTES {
-        return Err(too_big());
-    }
-    let org = db
-        .orgs()
-        .find_one(doc! { "_id": project.org_id })
-        .await?
-        .ok_or(ApiError::NotFound("Organisation not found."))?;
-    let limit = org.plan.limits().storage;
-    let check_room = |size: i64| match limit {
-        Some(max) if org.storage_bytes + size > max => Err(ApiError::PlanLimit(format!(
-            "This organisation's plan has room for {} of files.",
-            megabytes(max)
-        ))),
-        _ => Ok(()),
-    };
-    check_room(declared)?;
-
-    let id = ObjectId::new();
-    let mut file = db
-        .files()
-        .open_upload_stream(&name)
-        .id(Bson::ObjectId(id))
-        .await?;
-    let mut size = 0_i64;
-    let mut start = Vec::new();
-    let mut chunks = body.into_data_stream();
-    let received: ApiResult<()> = async {
-        while let Some(chunk) = chunks.next().await {
-            let chunk = chunk.map_err(|_| bad("The upload was interrupted."))?;
-            size += chunk.len() as i64;
-            // The size a sender declares is not to be trusted, so count what arrives.
-            if size > MAX_BYTES {
-                return Err(too_big());
-            }
-            if start.len() < 16 {
-                start.extend(chunk.iter().take(16));
-            }
-            file.write_all(&chunk)
-                .await
-                .map_err(|e| ApiError::Internal(e.to_string()))?;
-        }
-        if size == 0 {
-            return Err(bad("That file is empty."));
-        }
-        check_room(size)
-    }
-    .await;
-    if let Err(error) = received {
-        let _ = file.abort().await;
-        return Err(error);
-    }
-    file.close()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let stored = store::receive(db, project.org_id, &name, MAX_BYTES, &headers, body).await?;
 
     let attachment = Attachment {
-        id,
-        org_id: org.id,
+        id: stored.id,
+        org_id: project.org_id,
         project_id: project.id,
         item_id: item.id,
+        comment_id: None,
         name: name.clone(),
-        content_type: image_type(&start)
+        content_type: image_type(&stored.start)
             .unwrap_or("application/octet-stream")
             .into(),
-        size,
+        size: stored.size,
         uploaded_by: user.id,
         uploaded_by_name: user.name.clone(),
         created_at: DateTime::now(),
     };
-    // Room is checked again as it is taken, so uploads at the same time cannot share it.
-    let mut room = doc! { "_id": org.id };
-    if let Some(max) = limit {
-        room.insert("storage_bytes", doc! { "$lte": max - size });
-    }
     let change = Change {
         field: "attachment".into(),
         from: None,
@@ -199,7 +135,8 @@ pub async fn upload(
     };
     let saved = db
         .write_all(&[
-            Op::UpdateOne(ORGS, room, doc! { "$inc": { "storage_bytes": size } }),
+            // Room is checked again as it is taken, so uploads at the same time cannot share it.
+            stored.room(),
             Op::UpdateOne(
                 ITEMS,
                 doc! { "_id": item.id },
@@ -214,7 +151,7 @@ pub async fn upload(
         ])
         .await;
     if let Err(error) = saved {
-        db.delete_files(&[id]).await;
+        db.delete_files(&[stored.id]).await;
         return Err(error);
     }
     Ok((StatusCode::CREATED, Json(attachment.into())))
@@ -224,7 +161,7 @@ pub async fn download(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
     Path((org, key, id)): Path<(String, String, String)>,
-) -> ApiResult<impl IntoResponse> {
+) -> ApiResult<Response> {
     let project = project_for(&state.db, &user, &org, &key, Role::Viewer).await?;
     let filter = doc! { "_id": object_id(&id, "File")?, "project_id": project.id };
     let file = state
@@ -233,40 +170,14 @@ pub async fn download(
         .find_one(filter)
         .await?
         .ok_or(MISSING)?;
-    let contents = state
-        .db
-        .files()
-        .open_download_stream(Bson::ObjectId(file.id))
-        .await?;
-    // Only pictures open in the browser. Anything else, such as a web page with scripts in
-    // it, is always saved instead.
-    let kind = if file.content_type.starts_with("image/") {
-        "inline"
-    } else {
-        "attachment"
-    };
-    let headers: [(HeaderName, String); 4] = [
-        (CONTENT_TYPE, file.content_type),
-        (CONTENT_LENGTH, file.size.to_string()),
-        (
-            CONTENT_DISPOSITION,
-            format!("{kind}; filename*=UTF-8''{}", percent_encode(&file.name)),
-        ),
-        (CACHE_CONTROL, "private, max-age=31536000, immutable".into()),
-    ];
-    let stream = ReaderStream::with_capacity(contents.compat(), 64 * 1024);
-    Ok((headers, RawBody::from_stream(stream)))
-}
-
-fn percent_encode(name: &str) -> String {
-    name.bytes()
-        .map(|b| match b {
-            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                char::from(b).to_string()
-            }
-            _ => format!("%{b:02X}"),
-        })
-        .collect()
+    store::send(
+        &state.db,
+        file.id,
+        &file.name,
+        &file.content_type,
+        file.size,
+    )
+    .await
 }
 
 pub async fn remove(
@@ -299,11 +210,7 @@ pub async fn remove(
             doc! { "_id": item.id },
             doc! { "$inc": { "attachment_count": -1_i64 } },
         ),
-        Op::UpdateOne(
-            ORGS,
-            doc! { "_id": file.org_id },
-            doc! { "$inc": { "storage_bytes": -file.size } },
-        ),
+        give_back(file.org_id, file.size),
         Op::Insert(
             ACTIVITY,
             to_document(&activity(&item, &user, vec![change]))?,

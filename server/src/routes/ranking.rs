@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// Gap left between neighbours, so there is room to drop items in between.
-const STEP: f64 = 1024.0;
+pub const STEP: f64 = 1024.0;
 /// Below this gap the project is spread out again, well before floating point runs out.
 const MIN_GAP: f64 = 1e-6;
 

@@ -22,6 +22,13 @@ function what({ reason, detail }: Notification) {
     case "assigned": return "assigned this to you";
     case "mentioned": return "mentioned you";
     case "commented": return "commented";
+    case "review": return "asked you to review";
+    case "approved": return "approved your pull request";
+    case "waiting": return "is waiting for changes";
+    case "merged": return "merged this";
+    case "closed": return "closed this";
+    case "failed": return "did not pass";
+    case "approval": return "wait for your approval";
     case "moved": return `moved this to ${stateName(detail ?? "")}`;
   }
 }
@@ -80,14 +87,14 @@ export function NotificationBell() {
               return (
                 <li key={n.id}>
                   <Link
-                    to={`/o/${org}/p/${key}/board?item=${n.number}`}
+                    to={`/o/${org}/p/${key}/${n.link ?? `board?item=${n.number}`}`}
                     className={cn("flex gap-2.5 px-3 py-2.5 transition-colors hover:bg-muted/60", !n.read && "bg-primary/5")}
                     onClick={() => { setOpen(false); if (!n.read) read.mutate([n.id]); }}
                   >
                     <Person person={{ name: n.actor_name, photo: n.actor_photo }} />
                     <span className="grid min-w-0 flex-1 gap-0.5 break-words">
                       <span><span className="font-medium">{n.actor_name}</span> {what(n)}</span>
-                      <span className="truncate text-muted-foreground">{itemName(n.path, n.number)} {n.title}</span>
+                      <span className="truncate text-muted-foreground">{n.label ?? itemName(n.path, n.number)} {n.title}</span>
                       {n.detail && n.reason !== "moved" && <span className="line-clamp-2 rounded-md bg-muted px-2 py-1">{n.detail}</span>}
                       <time dateTime={n.created_at} title={formatMoment(n.created_at)} className="text-xs text-muted-foreground">{formatAgo(n.created_at)}</time>
                     </span>

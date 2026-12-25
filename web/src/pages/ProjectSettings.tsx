@@ -9,6 +9,8 @@ import { api, splitPath } from "../api";
 import type { Project, ProjectSummary } from "../api";
 import { useProject } from "../data";
 import { FieldsEditor } from "../FieldsEditor";
+import { Importer } from "../Importer";
+import { Webhooks } from "../Webhooks";
 import { WorkflowEditor } from "../WorkflowEditor";
 import { useTitle } from "../hooks";
 import { changeNow } from "../pending";
@@ -88,6 +90,8 @@ export function ProjectSettings() {
       </section>
       <div className="mt-10 border-t pt-6"><WorkflowEditor /></div>
       <div className="mt-10 border-t pt-6"><FieldsEditor /></div>
+      <Webhooks />
+      <Importer />
       <section className="mt-10 grid justify-items-start gap-2 border-t pt-6">
         <h2 className="text-base font-medium">Delete project</h2>
         <p className="text-muted-foreground">Deletes every item, sprint and comment in {project.name} for everyone.</p>

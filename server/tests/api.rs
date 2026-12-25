@@ -11,7 +11,15 @@ use axum::{
 use http_body_util::BodyExt;
 use mongodb::bson::{Document, doc, oid::ObjectId};
 use serde_json::{Value, json};
-use slipway::{app, config::Config, db::Db, live::Hub};
+use slipway::{
+    AppState, app,
+    config::{Config, SsoConfig},
+    db::Db,
+    git::Git,
+    hooks,
+    live::Hub,
+    mail, runs,
+};
 use std::{sync::Arc, time::Duration};
 use tower::ServiceExt;
 
@@ -22,6 +30,8 @@ struct Client {
     app: Router,
     db: Db,
     hub: Arc<Hub>,
+    git: Arc<Git>,
+    state: AppState,
     cookie: Option<String>,
 }
 
@@ -76,6 +86,8 @@ impl Client {
             app: self.app.clone(),
             db: self.db.clone(),
             hub: self.hub.clone(),
+            git: self.git.clone(),
+            state: self.state.clone(),
             cookie: Some(cookie),
         }
     }
@@ -277,28 +289,52 @@ where
     F: FnOnce(Client) -> Fut,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    let config = Config {
+    with_config(|_| {}, test).await;
+}
+
+/// As `with_app`, on a server that is set up differently.
+async fn with_config<F, Fut>(change: impl FnOnce(&mut Config), test: F)
+where
+    F: FnOnce(Client) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let mut config = Config {
         mongo_uri: std::env::var("SLIPWAY_MONGO_URI")
             .unwrap_or_else(|_| "mongodb://127.0.0.1:27017".into()),
         db_name: format!("slipway_test_{}", ObjectId::new().to_hex()),
         addr: String::new(),
         web_dir: "does-not-exist".into(),
+        data_dir: std::env::temp_dir().join(format!("slipway-test-{}", ObjectId::new())),
         plan_changes: true,
+        behind_proxy: false,
+        secret_key: None,
+        base_url: "http://slipway.test".into(),
+        smtp_url: None,
+        mail_from: String::new(),
+        open_sign_up: true,
+        passwords: true,
+        sso: None,
+        private_hooks: false,
+        rate_limit: 10_000,
         secure_cookie: false,
     };
+    change(&mut config);
     let db = Db::connect(&config.mongo_uri, &config.db_name)
         .await
         .expect("MongoDB is running");
-    let hub = Arc::<Hub>::default();
+    let state = AppState::new(db.clone(), &config).unwrap();
     let client = Client {
-        app: app(db.clone(), &config, hub.clone()),
+        app: app(state.clone(), &config),
         db: db.clone(),
-        hub,
+        hub: state.hub.clone(),
+        git: state.git.clone(),
+        state,
         cookie: None,
     };
     // Run in a task so the database is dropped even when an assertion fails.
     let result = tokio::spawn(test(client)).await;
     db.drop_database().await.unwrap();
+    let _ = std::fs::remove_dir_all(&config.data_dir);
     if let Err(e) = result {
         std::panic::resume_unwind(e.into_panic());
     }
@@ -920,6 +956,8 @@ async fn name_and_password_changes() {
             app: guest.app.clone(),
             db: guest.db.clone(),
             hub: guest.hub.clone(),
+            git: guest.git.clone(),
+            state: guest.state.clone(),
             cookie,
         };
         assert_eq!(other.get("/me").await.0, StatusCode::OK);
@@ -1158,6 +1196,244 @@ async fn organisations_cannot_reach_each_other() {
                 Some(json!({ "definition": {}, "today": "2027-01-04", "by": "state" })),
             ),
             (Method::GET, format!("{project}/dashboards"), None),
+            (Method::GET, format!("{project}/repos"), None),
+            (
+                Method::POST,
+                format!("{project}/repos"),
+                Some(json!({ "name": "x" })),
+            ),
+            (Method::GET, format!("{project}/repos/x"), None),
+            (Method::PATCH, format!("{project}/repos/x"), Some(json!({}))),
+            (Method::DELETE, format!("{project}/repos/x"), None),
+            (Method::GET, format!("{project}/repos/x/versions"), None),
+            (Method::GET, format!("{project}/repos/x/tree"), None),
+            (Method::GET, format!("{project}/repos/x/file?path=a"), None),
+            (Method::GET, format!("{project}/repos/x/raw?path=a"), None),
+            (Method::GET, format!("{project}/repos/x/commits"), None),
+            (Method::GET, format!("{item}/code"), None),
+            (Method::GET, format!("{project}/runs"), None),
+            (
+                Method::POST,
+                format!("{project}/runs"),
+                Some(json!({ "repo": "x" })),
+            ),
+            (Method::GET, format!("{project}/runs/1"), None),
+            (Method::POST, format!("{project}/runs/1/again"), None),
+            (Method::POST, format!("{project}/runs/1/stop"), None),
+            (Method::GET, format!("{project}/runs/1/jobs/a/log"), None),
+            (
+                Method::POST,
+                format!("{project}/runs/1/jobs/a/decision"),
+                Some(json!({ "approve": true })),
+            ),
+            (
+                Method::GET,
+                format!("{project}/runs/1/artifacts/000000000000000000000000"),
+                None,
+            ),
+            (Method::GET, format!("{project}/environments"), None),
+            (
+                Method::PUT,
+                format!("{project}/environments/x"),
+                Some(json!({})),
+            ),
+            (Method::DELETE, format!("{project}/environments/x"), None),
+            (Method::GET, format!("{project}/secrets"), None),
+            (
+                Method::POST,
+                format!("{project}/secrets"),
+                Some(json!({ "name": "A", "value": "a" })),
+            ),
+            (Method::DELETE, format!("{project}/secrets/A"), None),
+            (Method::GET, format!("{project}/pages"), None),
+            (
+                Method::POST,
+                format!("{project}/pages"),
+                Some(json!({ "title": "a" })),
+            ),
+            (Method::GET, format!("{project}/pages/search?q=a"), None),
+            (
+                Method::GET,
+                format!("{project}/pages/000000000000000000000000"),
+                None,
+            ),
+            (
+                Method::PATCH,
+                format!("{project}/pages/000000000000000000000000"),
+                Some(json!({})),
+            ),
+            (
+                Method::DELETE,
+                format!("{project}/pages/000000000000000000000000"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("{project}/pages/000000000000000000000000/versions"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("{project}/pages/000000000000000000000000/versions/1"),
+                None,
+            ),
+            (Method::GET, format!("{project}/tests"), None),
+            (
+                Method::POST,
+                format!("{project}/tests"),
+                Some(json!({ "title": "a" })),
+            ),
+            (Method::GET, format!("{project}/tests/areas"), None),
+            (
+                Method::PUT,
+                format!("{project}/tests/1"),
+                Some(json!({ "title": "a" })),
+            ),
+            (Method::DELETE, format!("{project}/tests/1"), None),
+            (Method::GET, format!("{project}/test-runs"), None),
+            (
+                Method::POST,
+                format!("{project}/test-runs"),
+                Some(json!({ "name": "a" })),
+            ),
+            (Method::GET, format!("{project}/test-runs/1"), None),
+            (
+                Method::PATCH,
+                format!("{project}/test-runs/1"),
+                Some(json!({ "open": false })),
+            ),
+            (Method::DELETE, format!("{project}/test-runs/1"), None),
+            (
+                Method::PUT,
+                format!("{project}/test-runs/1/results/000000000000000000000000"),
+                Some(json!({})),
+            ),
+            (Method::GET, format!("{project}/packages"), None),
+            (
+                Method::DELETE,
+                format!("{project}/packages?name=a&version=1"),
+                None,
+            ),
+            (Method::GET, format!("{project}/npm/a"), None),
+            (Method::PUT, format!("{project}/npm/a"), Some(json!({}))),
+            (Method::GET, format!("{project}/npm/a/-/a-1.tgz"), None),
+            (Method::GET, format!("{project}/files/a/1/a.txt"), None),
+            (
+                Method::PUT,
+                format!("{project}/files/a/1/a.txt"),
+                Some(json!({})),
+            ),
+            (Method::GET, "/orgs/acme/audit".into(), None),
+            (
+                Method::POST,
+                format!("{project}/import"),
+                Some(json!({ "items": [] })),
+            ),
+            (Method::GET, format!("{project}/hooks"), None),
+            (
+                Method::POST,
+                format!("{project}/hooks"),
+                Some(json!({ "url": "https://example.com", "events": ["item"] })),
+            ),
+            (
+                Method::PUT,
+                format!("{project}/hooks/000000000000000000000000"),
+                Some(json!({ "url": "https://example.com", "events": ["item"] })),
+            ),
+            (
+                Method::DELETE,
+                format!("{project}/hooks/000000000000000000000000"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("{project}/hooks/000000000000000000000000/ping"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("{project}/hooks/000000000000000000000000/deliveries/a/again"),
+                None,
+            ),
+            (Method::GET, "/orgs/acme/runners".into(), None),
+            (
+                Method::POST,
+                "/orgs/acme/runners".into(),
+                Some(json!({ "name": "a" })),
+            ),
+            (
+                Method::DELETE,
+                "/orgs/acme/runners/000000000000000000000000".into(),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("{project}/repos/x/branches"),
+                Some(json!({ "name": "a", "from": "b" })),
+            ),
+            (
+                Method::DELETE,
+                format!("{project}/repos/x/branches?name=a"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("{project}/repos/x/compare?source=a&target=b"),
+                None,
+            ),
+            (Method::GET, format!("{project}/repos/x/commits/abc"), None),
+            (Method::GET, format!("{project}/repos/x/pulls"), None),
+            (
+                Method::POST,
+                format!("{project}/repos/x/pulls"),
+                Some(json!({ "title": "a", "source": "a", "target": "b" })),
+            ),
+            (Method::GET, format!("{project}/repos/x/pulls/1"), None),
+            (
+                Method::PATCH,
+                format!("{project}/repos/x/pulls/1"),
+                Some(json!({})),
+            ),
+            (
+                Method::GET,
+                format!("{project}/repos/x/pulls/1/files"),
+                None,
+            ),
+            (
+                Method::GET,
+                format!("{project}/repos/x/pulls/1/commits"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("{project}/repos/x/pulls/1/vote"),
+                Some(json!({})),
+            ),
+            (
+                Method::POST,
+                format!("{project}/repos/x/pulls/1/merge"),
+                Some(json!({ "head": "a", "way": "merge" })),
+            ),
+            (
+                Method::GET,
+                format!("{project}/repos/x/pulls/1/comments"),
+                None,
+            ),
+            (
+                Method::POST,
+                format!("{project}/repos/x/pulls/1/comments"),
+                Some(json!({ "body": "a" })),
+            ),
+            (
+                Method::PATCH,
+                format!("{project}/repos/x/pulls/1/comments/a"),
+                Some(json!({ "resolved": true })),
+            ),
+            (
+                Method::DELETE,
+                format!("{project}/repos/x/pulls/1/comments/a"),
+                None,
+            ),
             (
                 Method::POST,
                 format!("{project}/dashboards"),
@@ -2334,7 +2610,7 @@ async fn capacity_and_velocity() {
         let ada = ada_with_project(&guest).await;
         let base = "/orgs/acme/projects/WEB";
         let me = ada.id().await;
-        let mut ids = Vec::new();
+        let mut ids: Vec<String> = Vec::new();
         for (name, start, end) in [("Past", -20, -10), ("Now", 0, 9), ("Next", 10, 19)] {
             let body = json!({ "name": name, "start": today(start), "end": today(end) });
             ids.push(ada.post(&format!("{base}/sprints"), body).await.1["id"].as_str().unwrap().to_owned());
@@ -2382,5 +2658,1592 @@ async fn capacity_and_velocity() {
         assert_eq!(ada.patch(base, json!({ "work_days": [] })).await.0, StatusCode::BAD_REQUEST);
         assert_eq!(ada.patch(base, json!({ "work_days": [8] })).await.0, StatusCode::BAD_REQUEST);
     })
+    .await;
+}
+
+#[tokio::test]
+async fn files_and_mentions_in_comments_and_descriptions() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let (bob, cy) = (guest.sign_up("Bob").await, guest.sign_up("Cy").await);
+        for person in [&bob, &cy] {
+            ada.bring_in(person, "acme", "member").await;
+        }
+        let (bob_id, cy_id) = (bob.id().await, cy.id().await);
+        let add = json!({ "user_id": bob_id, "role": "member" });
+        ada.post(&format!("{base}/members"), add).await;
+
+        let number = ada.item(json!({ "type": "task", "title": "T" })).await;
+        let comments = format!("{base}/items/{number}/comments");
+        let (_, one) = ada.attach(number, "one.txt", b"1").await;
+        let (_, two) = ada.attach(number, "two.txt", b"2").await;
+        let (_, theirs) = bob.attach(number, "bob.txt", b"3").await;
+        let with = |body: &str, files: &[&Value]| {
+            let ids: Vec<&Value> = files.iter().map(|file| &file["id"]).collect();
+            json!({ "body": body, "attachments": ids })
+        };
+
+        // Files alone are enough, but nothing at all is not.
+        assert_eq!(
+            ada.post(&comments, with("", &[])).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let (status, comment) = ada.post(&comments, with("", &[&one])).await;
+        assert_eq!(status, StatusCode::CREATED, "{comment}");
+        assert_eq!(comment["attachments"][0]["name"], "one.txt");
+        // Not a file of someone else, nor one that is in a comment already, nor one that
+        // does not exist. When one is refused, the comment is not posted either.
+        for files in [
+            &[&theirs][..],
+            &[&one],
+            &[&two, &one],
+            &[&json!({ "id": bob_id })],
+        ] {
+            let (status, _) = ada.post(&comments, with("x", files)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+        }
+        ada.post(&comments, with("Second", &[&two])).await;
+        let page = bob.page(&comments).await;
+        assert_eq!(page.len(), 2);
+        assert_eq!(page[0]["attachments"][0]["name"], "two.txt");
+        assert_eq!(page[1]["attachments"][0]["name"], "one.txt");
+        // They are among the item's files too, and say where they came from.
+        let (_, files) = bob.get(&format!("{base}/items/{number}/attachments")).await;
+        assert_eq!(files.as_array().unwrap().len(), 3);
+        assert_eq!(files[0]["comment_id"], page[1]["id"]);
+        let gone = format!("{base}/attachments/{}", one["id"].as_str().unwrap());
+        assert_eq!(ada.delete(&gone).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(bob.page(&comments).await[1]["attachments"], json!([]));
+
+        // Naming someone in a description tells them once, and only if they have access.
+        bob.post("/notifications/read", json!({})).await;
+        let text = "Please check this, @Bob and @Cy";
+        let new = json!({
+            "type": "task", "title": "New", "description": text, "mentions": [bob_id, cy_id],
+        });
+        let second = ada.item(new).await;
+        assert_eq!(bob.unread().await, [format!("mentioned {second}")]);
+        assert_eq!(cy.unread().await, Vec::<String>::new());
+        let path = format!("{base}/items/{second}");
+        assert_eq!(bob.get(&path).await.1["following"], true);
+        let again = json!({ "description": format!("{text}!"), "mentions": [bob_id] });
+        ada.edit(second, again).await;
+        assert_eq!(bob.unread().await.len(), 1);
+        // On an item that had no names before, an edit does tell them.
+        let edit = json!({ "description": "Hello @Bob", "mentions": [bob_id], "state": "doing" });
+        ada.edit(number, edit).await;
+        assert_eq!(bob.unread().await[0], format!("mentioned {number}"));
+        assert_eq!(bob.unread().await.len(), 2);
+        let (_, page) = bob.get("/notifications").await;
+        assert!(
+            page["items"][0]["detail"]
+                .as_str()
+                .unwrap()
+                .contains("@Bob")
+        );
+    })
+    .await;
+}
+
+/// Runs Git the way someone's own computer would, but without that computer's settings.
+async fn git(folder: &std::path::Path, args: &[&str]) -> (bool, String) {
+    let output = tokio::process::Command::new("git")
+        .current_dir(folder)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["-c", "user.name=Ada", "-c", "user.email=ada@example.com"])
+        .args(args)
+        .output()
+        .await
+        .unwrap();
+    let text = [output.stdout, output.stderr].concat();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&text).into_owned(),
+    )
+}
+
+#[tokio::test]
+async fn git_hosting() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let eve = guest.sign_up("Eve").await;
+        let base = "/orgs/acme/projects/WEB";
+        let token = |who: &Client, can_write: bool| {
+            let who = who.clone();
+            async move {
+                let body = json!({ "name": "Laptop", "can_write": can_write, "days": 30 });
+                let (status, made) = who.post("/me/tokens", body).await;
+                assert_eq!(status, StatusCode::CREATED, "{made}");
+                made["token"].as_str().unwrap().to_owned()
+            }
+        };
+        let (write, read) = (token(&ada, true).await, token(&ada, false).await);
+        let outsider = token(&eve, true).await;
+
+        for name in ["", "-x", "a b", "x.git", "../x", "a/b"] {
+            let (status, _) = ada
+                .post(&format!("{base}/repos"), json!({ "name": name }))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{name}");
+        }
+        let (status, repo) = ada
+            .post(&format!("{base}/repos"), json!({ "name": "Site" }))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{repo}");
+        assert_eq!(
+            ada.post(&format!("{base}/repos"), json!({ "name": "site" }))
+                .await
+                .0,
+            StatusCode::CONFLICT
+        );
+
+        // A real server and the real Git, as on someone's own computer.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, guest.app.clone()).into_future());
+        let url = |token: &str| format!("http://ada:{token}@{address}/git/acme/web/site.git");
+        let folder = std::env::temp_dir().join(format!("slipway-test-work-{}", ObjectId::new()));
+        std::fs::create_dir_all(&folder).unwrap();
+
+        let number = ada.item(json!({ "type": "task", "title": "T" })).await;
+        let work = folder.join("work");
+        std::fs::create_dir_all(work.join("src")).unwrap();
+        std::fs::write(work.join("README.md"), "# Site\n").unwrap();
+        std::fs::write(work.join("src").join("app.js"), "let a = 1;\nlet b = 2;\n").unwrap();
+        assert!(git(&work, &["init", "-q", "-b", "trunk"]).await.0);
+        git(&work, &["add", "."]).await;
+        let message = format!("Start the site for WEB-{number}");
+        assert!(git(&work, &["commit", "-q", "-m", &message]).await.0);
+
+        // Only a valid token of someone with access, allowed to write, can push.
+        for bad in [
+            format!("http://{address}/git/acme/web/site.git"),
+            url("slipway_wrong"),
+            url(&outsider),
+            url(&read),
+        ] {
+            let (ok, text) = git(&work, &["push", "-q", &bad, "trunk"]).await;
+            assert!(!ok, "{bad}: {text}");
+        }
+        let (ok, text) = git(&work, &["push", "-q", &url(&write), "trunk"]).await;
+        assert!(ok, "{text}");
+
+        // The first branch became the default one, and the commit is linked to its item.
+        let repo = format!("{base}/repos/site");
+        assert_eq!(ada.get(&repo).await.1["default_branch"], "trunk");
+        let (_, tree) = ada.get(&format!("{repo}/tree")).await;
+        let names: Vec<_> = tree["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["src", "README.md"]);
+        assert_eq!(tree["last_commit"]["subject"], message);
+        let (_, code) = ada.get(&format!("{base}/items/{number}/code")).await;
+        let links = &code["commits"];
+        assert_eq!(
+            (&links[0]["title"], &links[0]["repo"]),
+            (&json!(message), &json!("site"))
+        );
+        assert!(
+            ada.get("/orgs/acme").await.1["storage_bytes"]
+                .as_i64()
+                .unwrap()
+                > 0
+        );
+
+        // A second commit on another branch, a tag, and a rename.
+        git(&work, &["switch", "-q", "-c", "feature/x"]).await;
+        std::fs::write(work.join("src").join("app.js"), "let a = 1;\nlet b = 3;\n").unwrap();
+        git(&work, &["mv", "README.md", "ABOUT.md"]).await;
+        git(&work, &["commit", "-q", "-am", "Change things"]).await;
+        git(&work, &["tag", "v1"]).await;
+        let (ok, text) = git(&work, &["push", "-q", &url(&write), "feature/x", "v1"]).await;
+        assert!(ok, "{text}");
+        let (_, versions) = ada.get(&format!("{repo}/versions")).await;
+        assert_eq!(versions["branches"].as_array().unwrap().len(), 2);
+        assert_eq!(versions["tags"][0]["name"], "v1");
+        let (_, file) = ada
+            .get(&format!("{repo}/file?version=feature/x&path=src/app.js"))
+            .await;
+        assert_eq!(file["text"], "let a = 1;\nlet b = 3;\n");
+        let (_, commits) = ada.get(&format!("{repo}/commits?version=v1")).await;
+        assert_eq!(commits["items"].as_array().unwrap().len(), 2);
+        let sha = commits["items"][0]["sha"].as_str().unwrap();
+        let (_, commit) = ada.get(&format!("{repo}/commits/{sha}")).await;
+        let files = commit["files"].as_array().unwrap();
+        assert_eq!(files[0]["old_path"], "README.md");
+        assert_eq!(
+            files[1]["hunks"][0]["lines"],
+            json!([" let a = 1;", "-let b = 2;", "+let b = 3;"])
+        );
+        // The first commit is compared with nothing.
+        let first = commits["items"][1]["sha"].as_str().unwrap();
+        let (_, commit) = ada.get(&format!("{repo}/commits/{first}")).await;
+        assert_eq!(commit["files"][0]["status"], "added");
+
+        for wrong in [
+            "tree?version=--help",
+            "tree?version=missing",
+            "tree?path=../..",
+            "file?path=src",
+            "file?path=nope",
+            "commits/HEAD",
+            "commits?after=x",
+            "commits?version=trunk..v1",
+        ] {
+            let status = ada.get(&format!("{repo}/{wrong}")).await.0;
+            assert!([400, 404].contains(&status.as_u16()), "{wrong}: {status}");
+        }
+
+        // Reading back with a token that can only read.
+        let copy = folder.join("copy");
+        let (ok, text) = git(
+            &folder,
+            &["clone", "-q", "-b", "feature/x", &url(&read), "copy"],
+        )
+        .await;
+        assert!(ok, "{text}");
+        assert!(copy.join("ABOUT.md").exists());
+        assert!(
+            !git(&folder, &["clone", "-q", &url(&outsider), "stolen"])
+                .await
+                .0
+        );
+
+        // Nothing but branches and tags, and nothing more once storage is full.
+        let (ok, text) = git(&work, &["push", &url(&write), "HEAD:refs/secret/x"]).await;
+        assert!(!ok && text.contains("only branches and tags"), "{text}");
+        guest
+            .db
+            .set_storage("acme", 500 * 1024 * 1024)
+            .await
+            .unwrap();
+        git(&work, &["commit", "-q", "--allow-empty", "-m", "More"]).await;
+        let (ok, text) = git(&work, &["push", &url(&write), "feature/x"]).await;
+        assert!(!ok && text.contains("plan is used up"), "{text}");
+
+        // Tokens work for the rest of the API too, but not for the account itself.
+        let with = |token: &str, method: Method, path: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(format!("/api{path}"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap();
+            let app = guest.app.clone();
+            async move { app.oneshot(request).await.unwrap().status() }
+        };
+        assert_eq!(with(&read, Method::GET, &repo).await, 200);
+        assert_eq!(with(&read, Method::DELETE, &repo).await, 403);
+        assert_eq!(with(&write, Method::GET, "/me/tokens").await, 401);
+        assert_eq!(with(&write, Method::POST, "/me/password").await, 401);
+        assert_eq!(with(&outsider, Method::GET, &repo).await, 404);
+        assert_eq!(with("slipway_nope", Method::GET, &repo).await, 401);
+        let (_, tokens) = ada.get("/me/tokens").await;
+        assert!(!tokens.to_string().contains(&write));
+        assert!(
+            tokens
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|t| t["last_used_at"].is_string())
+        );
+        for token in tokens.as_array().unwrap() {
+            ada.delete(&format!("/me/tokens/{}", token["id"].as_str().unwrap()))
+                .await;
+        }
+        assert_eq!(with(&write, Method::GET, &repo).await, 401);
+
+        // Deleting the project deletes its repositories from the disk as well.
+        assert_eq!(guest.git.stored().await.unwrap().len(), 1);
+        assert_eq!(ada.delete(base).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(guest.git.stored().await.unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&folder);
+    })
+    .await;
+}
+
+/// A folder of its own with a repository in it, and what it takes to push from there.
+struct Work {
+    folder: std::path::PathBuf,
+    remote: String,
+}
+
+impl Work {
+    /// Clones a repository of acme/WEB that `who` can write to.
+    async fn new(guest: &Client, who: &Client, repo: &str) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, guest.app.clone()).into_future());
+        let body = json!({ "name": "Work", "can_write": true });
+        let (_, token) = who.post("/me/tokens", body).await;
+        let token = token["token"].as_str().unwrap();
+        let folder = std::env::temp_dir().join(format!("slipway-test-work-{}", ObjectId::new()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let remote = format!("http://x:{token}@{address}/git/acme/WEB/{repo}");
+        let work = Self { folder, remote };
+        work.git(&["clone", "-q", &work.remote, "."]).await;
+        work
+    }
+
+    async fn git(&self, args: &[&str]) -> String {
+        let (ok, text) = git(&self.folder, args).await;
+        assert!(ok, "git {args:?}: {text}");
+        text
+    }
+
+    /// Writes files and commits them to a branch, which is made if it is not there yet.
+    async fn commit(&self, branch: &str, files: &[(&str, &str)], message: &str) {
+        if !git(&self.folder, &["switch", "-q", branch]).await.0 {
+            self.git(&["switch", "-q", "-c", branch]).await;
+        }
+        for (name, text) in files {
+            let path = self.folder.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        self.git(&["add", "."]).await;
+        self.git(&["commit", "-q", "-m", message]).await;
+    }
+
+    async fn push(&self, branch: &str) {
+        self.git(&["push", "-q", "origin", branch]).await;
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[tokio::test]
+async fn pull_requests() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let (bob, cy) = (guest.sign_up("Bob").await, guest.sign_up("Cy").await);
+        for person in [&bob, &cy] {
+            ada.bring_in(person, "acme", "member").await;
+            let add = json!({ "user_id": person.id().await, "role": "member" });
+            ada.post("/orgs/acme/projects/WEB/members", add).await;
+        }
+        let (bob_id, ada_id) = (bob.id().await, ada.id().await);
+        let base = "/orgs/acme/projects/WEB";
+        ada.post(&format!("{base}/repos"), json!({ "name": "site", "readme": true })).await;
+        let repo = format!("{base}/repos/site");
+        let (_, commits) = ada.get(&format!("{repo}/commits")).await;
+        assert_eq!(commits["items"][0]["author_name"], "Ada");
+
+        let number = ada.item(json!({ "type": "task", "title": "Greet" })).await;
+        let work = Work::new(&guest, &ada, "site").await;
+        work.commit("main", &[("a.txt", "one\ntwo\nthree\n")], "Add a").await;
+        work.push("main").await;
+        let branch = format!("web-{number}-greet");
+        work.commit(&branch, &[("a.txt", "one\n2\nthree\n")], "Say 2").await;
+        work.push(&branch).await;
+
+        // Comparing, then asking for a review.
+        let between = format!("{repo}/compare?source={branch}&target=main");
+        let (_, compared) = ada.get(&between).await;
+        assert_eq!(compared["commits"].as_array().unwrap().len(), 1);
+        assert_eq!(compared["files"][0]["hunks"][0]["lines"], json!([" one", "-two", "+2", " three"]));
+        let pulls = format!("{repo}/pulls");
+        let new = |change: Value| {
+            let mut new = json!({ "title": "Say 2", "source": branch, "target": "main" });
+            new.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            new
+        };
+        for wrong in [json!({ "target": branch }), json!({ "reviewers": [ada_id] }), json!({ "source": "main", "target": branch })] {
+            assert_eq!(ada.post(&pulls, new(wrong)).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(ada.post(&pulls, new(json!({ "source": "nope" }))).await.0, StatusCode::NOT_FOUND);
+        bob.post("/notifications/read", json!({})).await;
+        let (status, pull) = ada.post(&pulls, new(json!({ "reviewers": [bob_id], "draft": true }))).await;
+        assert_eq!(status, StatusCode::CREATED, "{pull}");
+        assert_eq!((&pull["number"], &pull["items"]), (&json!(1), &json!([number])));
+        assert_eq!(ada.post(&pulls, new(json!({}))).await.0, StatusCode::CONFLICT);
+        let (_, told) = bob.get("/notifications").await;
+        assert_eq!(told["items"][0]["reason"], "review");
+        assert_eq!(told["items"][0]["link"], "code/site/pulls/1");
+        let (_, code) = ada.get(&format!("{base}/items/{number}/code")).await;
+        assert_eq!(code["pulls"][0]["status"], "open");
+
+        let one = format!("{pulls}/1");
+        let head = pull["head"].as_str().unwrap().to_owned();
+        let merge = |head: &str, way: &str| json!({ "head": head, "way": way, "delete_source": true, "finish_items": true });
+        // A draft is not merged.
+        assert_eq!(ada.post(&format!("{one}/merge"), merge(&head, "merge")).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ada.patch(&one, json!({ "draft": false })).await.0, StatusCode::OK);
+
+        // A rule closes the branch to pushes and says what a merge needs.
+        let rule = json!({ "branch": "main", "approvals": 1, "needs_item": true, "needs_resolved": true, "reset_on_push": true });
+        assert_eq!(bob.patch(&repo, json!({ "rules": [rule] })).await.0, StatusCode::FORBIDDEN);
+        for wrong in [json!([rule, rule]), json!([{ "branch": "*", "approvals": 1, "needs_item": false, "needs_resolved": false, "reset_on_push": false }])] {
+            assert_eq!(ada.patch(&repo, json!({ "rules": wrong })).await.0, StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(ada.patch(&repo, json!({ "rules": [rule] })).await.0, StatusCode::OK);
+        work.commit("main", &[("b.txt", "b\n")], "Straight to main").await;
+        let (ok, text) = git(&work.folder, &["push", "origin", "main"]).await;
+        assert!(!ok && text.contains("protected"), "{text}");
+        work.git(&["reset", "-q", "--hard", "origin/main"]).await;
+
+        // Comments on lines, answers, and settling them.
+        let place = json!({ "path": "a.txt", "old": false, "line": 2, "text": "2" });
+        let say = json!({ "body": "Why, @Ada?", "mentions": [ada_id], "place": place });
+        let (status, comment) = bob.post(&format!("{one}/comments"), say).await;
+        assert_eq!(status, StatusCode::CREATED, "{comment}");
+        let id = comment["id"].as_str().unwrap();
+        let answer = json!({ "body": "Because.", "parent": id });
+        let (_, answer) = ada.post(&format!("{one}/comments"), answer).await;
+        let nested = json!({ "body": "x", "parent": answer["id"] });
+        assert_eq!(ada.post(&format!("{one}/comments"), nested).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(bob.delete(&format!("{one}/comments/{id}")).await.0, StatusCode::BAD_REQUEST);
+        let theirs = format!("{one}/comments/{}", answer["id"].as_str().unwrap());
+        assert_eq!(cy.delete(&theirs).await.0, StatusCode::FORBIDDEN);
+
+        // The author's vote does not count, and nothing merges before all is well.
+        assert_eq!(ada.post(&format!("{one}/vote"), json!({ "vote": "approved" })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(bob.post(&format!("{one}/vote"), json!({ "vote": "approved" })).await.0, StatusCode::OK);
+        let (_, refused) = ada.post(&format!("{one}/merge"), merge(&head, "merge")).await;
+        assert!(refused["error"].as_str().unwrap().contains("comments resolved"), "{refused}");
+        ada.patch(&format!("{one}/comments/{id}"), json!({ "resolved": true })).await;
+
+        // New commits take the approval back, and have to be seen before merging.
+        work.commit(&branch, &[("c.txt", "c\n")], "Add c").await;
+        work.push(&branch).await;
+        assert_eq!(ada.post(&format!("{one}/merge"), merge(&head, "merge")).await.0, StatusCode::CONFLICT);
+        let (_, pull) = ada.get(&one).await;
+        assert_eq!(pull["reviewers"][0]["vote"], Value::Null);
+        let head = pull["head"].as_str().unwrap().to_owned();
+        assert_eq!(ada.post(&format!("{one}/merge"), merge(&head, "merge")).await.0, StatusCode::BAD_REQUEST);
+        cy.post(&format!("{one}/vote"), json!({ "vote": "waiting" })).await;
+        bob.post(&format!("{one}/vote"), json!({ "vote": "approved" })).await;
+        assert_eq!(ada.post(&format!("{one}/merge"), merge(&head, "merge")).await.0, StatusCode::BAD_REQUEST);
+        cy.post(&format!("{one}/vote"), json!({ "vote": null })).await;
+        // Two people press the button at once: it is merged once.
+        let button = format!("{one}/merge");
+        let (first, second) = tokio::join!(
+            ada.post(&button, merge(&head, "merge")),
+            bob.post(&button, merge(&head, "merge")),
+        );
+        let done = [first.0, second.0].iter().filter(|s| **s == StatusCode::OK).count();
+        assert!(done >= 1, "{first:?} {second:?}");
+        let (_, commits) = ada.get(&format!("{repo}/commits")).await;
+        assert_eq!(commits["items"].as_array().unwrap().len(), 5);
+        assert_eq!(commits["items"][0]["parents"].as_array().unwrap().len(), 2);
+        let (_, pull) = ada.get(&one).await;
+        assert_eq!((&pull["status"], &pull["source_exists"]), (&json!("merged"), &json!(false)));
+        assert_eq!(ada.get(&format!("{base}/items/{number}")).await.1["state"], "done");
+        // It still shows what it changed, although its branch is gone.
+        let (_, files) = ada.get(&format!("{one}/files")).await;
+        assert_eq!(files["files"].as_array().unwrap().len(), 2);
+        assert_eq!(ada.get(&format!("{one}/commits")).await.1.as_array().unwrap().len(), 2);
+        assert_eq!(ada.patch(&one, json!({ "status": "open" })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(bob.post(&format!("{one}/vote"), json!({ "vote": "approved" })).await.0, StatusCode::CONFLICT);
+
+        // Changes that do not fit together are named, and not merged.
+        ada.patch(&repo, json!({ "rules": [] })).await;
+        work.git(&["switch", "-q", "main"]).await;
+        work.git(&["pull", "-q"]).await;
+        for (branch, text) in [("left", "one\nleft\nthree\n"), ("right", "one\nright\nthree\n")] {
+            work.git(&["switch", "-q", "main"]).await;
+            work.commit(branch, &[("a.txt", text)], branch).await;
+            work.push(branch).await;
+        }
+        let open = |source: &str| json!({ "title": source, "source": source, "target": "main" });
+        let (_, left) = ada.post(&pulls, open("left")).await;
+        let (_, right) = ada.post(&pulls, open("right")).await;
+        let at = |pull: &Value| format!("{pulls}/{}", pull["number"]);
+        let (status, merged) = ada.post(&format!("{}/merge", at(&left)), merge(left["head"].as_str().unwrap(), "squash")).await;
+        assert_eq!(status, StatusCode::OK, "{merged}");
+        let (_, stuck) = ada.get(&at(&right)).await;
+        assert_eq!(stuck["conflicts"], json!(["a.txt"]));
+        let (status, _) = ada.post(&format!("{}/merge", at(&right)), merge(right["head"].as_str().unwrap(), "merge")).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        // Closing and opening again. Merging by hand is noticed.
+        assert_eq!(ada.patch(&at(&right), json!({ "status": "closed" })).await.1["status"], "closed");
+        assert_eq!(ada.patch(&at(&right), json!({ "status": "open" })).await.1["status"], "open");
+        work.git(&["switch", "-q", "main"]).await;
+        work.git(&["pull", "-q"]).await;
+        work.git(&["merge", "-q", "-X", "theirs", "origin/right"]).await;
+        work.push("main").await;
+        let (_, noticed) = ada.get(&at(&right)).await;
+        assert_eq!(noticed["status"], "merged");
+        assert_eq!(ada.get(&format!("{}/files", at(&right))).await.1["files"][0]["path"], "a.txt");
+        let (_, open) = ada.get(&format!("{pulls}?status=open")).await;
+        assert_eq!(open["items"], json!([]));
+
+        // Branches from the browser.
+        let branches = format!("{repo}/branches");
+        assert_eq!(bob.post(&branches, json!({ "name": "new/one", "from": "main" })).await.0, StatusCode::CREATED);
+        assert_eq!(bob.post(&branches, json!({ "name": "new/one", "from": "main" })).await.0, StatusCode::CONFLICT);
+        assert_eq!(bob.post(&branches, json!({ "name": "-x", "from": "main" })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(bob.delete(&format!("{branches}?name=new/one")).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(ada.delete(&format!("{branches}?name=main")).await.0, StatusCode::BAD_REQUEST);
+        // What is kept for pull requests stays hidden.
+        assert!(!work.git(&["ls-remote", "origin"]).await.contains("refs/pulls"));
+    })
+    .await;
+}
+
+const PIPELINE: &str = "
+name: Build
+on: { push: [main], pull_request: [main] }
+variables: { MODE: test }
+jobs:
+  test:
+    steps: [./test.sh, ./more.sh]
+    artifacts: out/
+  report:
+    needs: test
+    runs_on: big
+    steps: [./report.sh]
+  deploy:
+    needs: [test]
+    only: main
+    environment: live
+    secrets: [KEY]
+    steps: [./deploy.sh]
+";
+
+/// Speaks to the server the way a runner does.
+struct TestRunner {
+    app: axum::Router,
+    token: String,
+}
+
+impl TestRunner {
+    async fn new(guest: &Client, admin: &Client, name: &str) -> Self {
+        let (status, made) = admin
+            .post("/orgs/acme/runners", json!({ "name": name }))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{made}");
+        Self {
+            app: guest.app.clone(),
+            token: made["token"].as_str().unwrap().into(),
+        }
+    }
+
+    async fn send(&self, method: Method, path: &str, body: Body) -> (StatusCode, Vec<u8>) {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/runner/{path}"))
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.token))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        (
+            status,
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+    }
+
+    async fn post(&self, path: &str, body: Value) -> StatusCode {
+        self.send(Method::POST, path, Body::from(body.to_string()))
+            .await
+            .0
+    }
+
+    /// Takes a job that is there already.
+    async fn claim(&self, labels: &[&str]) -> Value {
+        let body = Body::from(json!({ "labels": labels }).to_string());
+        let (status, bytes) = self.send(Method::POST, "claim", body).await;
+        assert_eq!(status, StatusCode::OK);
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn finish(&self, job: &Value, passed: bool) -> StatusCode {
+        let path = format!("jobs/{}/finish", job["id"].as_str().unwrap());
+        self.post(&path, json!({ "passed": passed })).await
+    }
+}
+
+#[tokio::test]
+async fn pipelines() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let bob = guest.sign_up("Bob").await;
+        ada.bring_in(&bob, "acme", "member").await;
+        let base = "/orgs/acme/projects/WEB";
+        let bob_id = bob.id().await;
+        ada.post(&format!("{base}/members"), json!({ "user_id": bob_id, "role": "member" })).await;
+        ada.post(&format!("{base}/repos"), json!({ "name": "site" })).await;
+        let work = Work::new(&guest, &ada, "site").await;
+
+        // No pipeline file, no run. A file with a mistake says what is wrong.
+        work.commit("main", &[("a.txt", "a")], "Start").await;
+        work.push("main").await;
+        assert_eq!(ada.page(&format!("{base}/runs")).await.len(), 0);
+        work.commit("main", &[(".slipway.yml", "jobs: { a: { steps: [] } }")], "Broken").await;
+        work.push("main").await;
+        let runs = ada.page(&format!("{base}/runs")).await;
+        assert_eq!((&runs[0]["status"], &runs[0]["number"]), (&json!("failed"), &json!(1)));
+        assert!(runs[0]["error"].as_str().unwrap().contains("job a"));
+
+        // Environments, secrets and runners are for admins, and secrets are never shown.
+        for (path, body) in [
+            ("environments/live", json!({ "approvers": [bob_id], "branches": ["main"] })),
+        ] {
+            assert_eq!(bob.put(&format!("{base}/{path}"), body.clone()).await.0, StatusCode::FORBIDDEN);
+            assert_eq!(ada.put(&format!("{base}/{path}"), body).await.0, StatusCode::NO_CONTENT);
+        }
+        let secrets = format!("{base}/secrets");
+        let secret = |value: &str, environment: Value| json!({ "name": "KEY", "value": value, "environment": environment });
+        assert_eq!(bob.post(&secrets, secret("x", Value::Null)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(ada.post(&secrets, secret("x", json!("nowhere"))).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(ada.post(&secrets, json!({ "name": "A-B", "value": "x" })).await.0, StatusCode::BAD_REQUEST);
+        ada.post(&secrets, secret("for-all", Value::Null)).await;
+        ada.post(&secrets, secret("only-live", json!("live"))).await;
+        let (_, listed) = ada.get(&secrets).await;
+        assert_eq!(listed.as_array().unwrap().len(), 2);
+        assert!(!listed.to_string().contains("only-live"));
+        assert_eq!(bob.post("/orgs/acme/runners", json!({ "name": "x" })).await.0, StatusCode::FORBIDDEN);
+        let runner = TestRunner::new(&guest, &ada, "Box").await;
+        let other = TestRunner::new(&guest, &ada, "Other").await;
+        let wrong = TestRunner { app: guest.app.clone(), token: "slipway_runner_nope".into() };
+        assert_eq!(wrong.post("claim", json!({})).await, StatusCode::UNAUTHORIZED);
+
+        // A push to main runs everything in order.
+        work.commit("main", &[(".slipway.yml", PIPELINE)], "Add a pipeline").await;
+        work.push("main").await;
+        let run = format!("{base}/runs/2");
+        let states = |run: &Value| -> Vec<String> {
+            run["jobs"].as_array().unwrap().iter().map(|j| j["status"].as_str().unwrap().into()).collect()
+        };
+        let (_, seen) = bob.get(&run).await;
+        assert_eq!(states(&seen), ["queued", "waiting", "waiting"]);
+        // It waits for work, and takes it as soon as there is some.
+        let job = runner.claim(&[]).await;
+        assert_eq!(job["steps"][0]["run"], "./test.sh");
+        assert_eq!(job["variables"]["MODE"], "test");
+        assert_eq!(job["variables"]["SLIPWAY_BRANCH"], "main");
+        assert_eq!(job["secrets"], json!({}));
+
+        // The job's password opens its repository, to read and only while it runs.
+        let host = work.remote.split('@').nth(1).unwrap();
+        let clone = |job: &Value, repo: &str| {
+            let place = host.replace("site", repo);
+            format!("http://job:{}@{place}", job["token"].as_str().unwrap())
+        };
+        let (ok, text) = git(&work.folder, &["ls-remote", &clone(&job, "site")]).await;
+        assert!(ok, "{text}");
+        assert!(!git(&work.folder, &["ls-remote", &clone(&job, "else")]).await.0);
+        assert!(!git(&work.folder, &["push", &clone(&job, "site"), "main:other"]).await.0);
+
+        let id = job["id"].as_str().unwrap();
+        let report = format!("jobs/{id}/report");
+        assert_eq!(other.post(&report, json!({ "step": 0, "text": "x" })).await, StatusCode::CONFLICT);
+        assert_eq!(runner.post(&report, json!({ "step": 9 })).await, StatusCode::BAD_REQUEST);
+        runner.post(&report, json!({ "step": 0, "status": "running" })).await;
+        runner.post(&report, json!({ "step": 0, "text": "hello\n" })).await;
+        runner.post(&report, json!({ "step": 0, "status": "passed" })).await;
+        let kept = runner.send(Method::PUT, &format!("jobs/{id}/artifacts?name=out/"), Body::from("packed")).await;
+        assert_eq!(kept.0, StatusCode::CREATED);
+        assert_eq!(runner.finish(&job, true).await, StatusCode::NO_CONTENT);
+        assert!(!git(&work.folder, &["ls-remote", &clone(&job, "site")]).await.0);
+        let log = bob.page(&format!("{run}/jobs/test/log")).await;
+        assert_eq!((&log[0]["text"], &log[0]["step"]), (&json!("hello\n"), &json!(0)));
+        let (_, seen) = bob.get(&run).await;
+        assert_eq!(states(&seen), ["passed", "queued", "approval"]);
+        assert_eq!(seen["jobs"][0]["steps"][1]["status"], "skipped");
+        assert_eq!(seen["artifacts"][0]["name"], "out.tar.gz");
+        let artifact = format!("{run}/artifacts/{}", seen["artifacts"][0]["id"].as_str().unwrap());
+        assert_eq!(bob.get(&artifact).await.0, StatusCode::OK);
+
+        // Only a runner with the label takes the second one, and it gets the artifact.
+        let (_, told) = bob.get("/notifications").await;
+        assert_eq!((&told["items"][0]["reason"], &told["items"][0]["link"]), (&json!("approval"), &json!("pipelines/2")));
+        let job = runner.claim(&["big"]).await;
+        assert_eq!(job["steps"][0]["run"], "./report.sh");
+        let input = format!("jobs/{}/artifacts/{}", job["id"].as_str().unwrap(), job["inputs"][0]["id"].as_str().unwrap());
+        assert_eq!(runner.send(Method::GET, &input, Body::empty()).await.1, b"packed");
+        assert_eq!(other.send(Method::GET, &input, Body::empty()).await.0, StatusCode::CONFLICT);
+        runner.finish(&job, true).await;
+
+        // Going live takes a yes from someone named for it.
+        let decision = format!("{run}/jobs/deploy/decision");
+        assert_eq!(ada.post(&decision, json!({ "approve": true })).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(bob.post(&decision, json!({ "approve": true })).await.0, StatusCode::OK);
+        assert_eq!(bob.post(&decision, json!({ "approve": true })).await.0, StatusCode::BAD_REQUEST);
+        let job = runner.claim(&[]).await;
+        assert_eq!(job["secrets"], json!({ "KEY": "only-live" }));
+        assert_eq!(bob.get(&run).await.1["status"], "running");
+        runner.finish(&job, true).await;
+        let (_, seen) = bob.get(&run).await;
+        assert_eq!((&seen["status"], &seen["jobs"][2]["approved_by"]), (&json!("passed"), &json!("Bob")));
+        let (_, places) = bob.get(&format!("{base}/environments")).await;
+        assert_eq!(places[0]["deployments"][0]["run"], 2);
+
+        // A pull request runs without going live, and has to pass where the rule says so.
+        let rule = json!({ "branch": "main", "approvals": 0, "needs_item": false, "needs_resolved": false, "reset_on_push": false, "needs_run": true });
+        ada.patch(&format!("{base}/repos/site"), json!({ "rules": [rule] })).await;
+        work.commit("change", &[("b.txt", "b")], "Change").await;
+        work.push("change").await;
+        assert_eq!(ada.page(&format!("{base}/runs")).await.len(), 2);
+        let new = json!({ "title": "Change", "source": "change", "target": "main" });
+        let (_, pull) = ada.post(&format!("{base}/repos/site/pulls"), new).await;
+        assert_eq!(pull["checks"], json!([{ "label": "Pipeline is not finished", "ok": false }]));
+        let run = format!("{base}/runs/3");
+        let (_, seen) = ada.get(&run).await;
+        assert_eq!((&seen["trigger"], &seen["pull"]), (&json!("pull"), &json!(1)));
+        assert_eq!(states(&seen), ["queued", "waiting", "skipped"]);
+        // One failure ends it, and is told to whoever caused it.
+        let job = runner.claim(&[]).await;
+        runner.finish(&job, false).await;
+        let (_, seen) = ada.get(&run).await;
+        assert_eq!((states(&seen), &seen["status"]), (vec!["failed".into(), "skipped".into(), "skipped".into()], &json!("failed")));
+        assert_eq!(ada.get("/notifications").await.1["items"][0]["reason"], "failed");
+
+        // Again, and stopped half-way: the runner is told to give up.
+        assert_eq!(bob.post(&format!("{run}/again"), json!({})).await.0, StatusCode::CREATED);
+        let job = runner.claim(&[]).await;
+        let (_, seen) = bob.post(&format!("{base}/runs/4/stop"), json!({})).await;
+        assert_eq!(seen["status"], "canceled");
+        assert_eq!(runner.finish(&job, true).await, StatusCode::CONFLICT);
+
+        // A runner that goes silent does not hold things up for ever.
+        ada.post(&format!("{base}/runs"), json!({ "repo": "site", "branch": "change" })).await;
+        runner.claim(&[]).await;
+        runs::sweep(&guest.state, Duration::from_secs(60)).await.unwrap();
+        assert_eq!(ada.get(&format!("{base}/runs/5")).await.1["status"], "running");
+        runs::sweep(&guest.state, Duration::ZERO).await.unwrap();
+        let (_, seen) = ada.get(&format!("{base}/runs/5")).await;
+        assert_eq!((&seen["status"], &seen["jobs"][0]["error"]), (&json!("failed"), &json!("The runner stopped answering.")));
+
+        // Nothing is left behind.
+        assert_eq!(ada.delete(base).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(guest.db.stored_files().await.unwrap(), 0);
+        assert_eq!(ada.get("/orgs/acme").await.1["storage_bytes"], 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn wiki_pages() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let bob = guest.sign_up("Bob").await;
+        ada.bring_in(&bob, "acme", "member").await;
+        let base = "/orgs/acme/projects/WEB";
+        let bob_id = bob.id().await;
+        ada.post(&format!("{base}/members"), json!({ "user_id": bob_id, "role": "viewer" })).await;
+        let pages = format!("{base}/pages");
+        assert_eq!(bob.post(&pages, json!({ "title": "X" })).await.0, StatusCode::FORBIDDEN);
+        let mut ids: Vec<String> = Vec::new();
+        for (title, parent) in [("Home", None), ("Guide", Some(0)), ("Start", Some(1)), ("Other", None)] {
+            let parent: Option<String> = parent.map(|at: usize| ids[at].clone());
+            let new = json!({ "title": title, "parent": parent, "body": format!("About {title}, @Bob"), "mentions": [bob_id] });
+            let (status, page) = ada.post(&pages, new).await;
+            assert_eq!(status, StatusCode::CREATED, "{page}");
+            ids.push(page["id"].as_str().unwrap().to_owned());
+        }
+        assert_eq!(bob.get("/notifications").await.1["items"][0]["link"], format!("docs/{}", ids[3]));
+        let order = async || -> Vec<String> {
+            let (_, all) = bob.get(&pages).await;
+            all.as_array().unwrap().iter().map(|p| p["title"].as_str().unwrap().into()).collect()
+        };
+        assert_eq!(order().await, ["Home", "Guide", "Start", "Other"]);
+
+        // Changes to the text make versions, and two people cannot overwrite each other.
+        let home = format!("{pages}/{}", ids[0]);
+        let change = |rev: i64, body: &str| json!({ "rev": rev, "body": body });
+        assert_eq!(ada.patch(&home, change(1, "Second text")).await.1["rev"], 2);
+        assert_eq!(ada.patch(&home, change(1, "Lost")).await.0, StatusCode::CONFLICT);
+        assert_eq!(ada.patch(&home, json!({ "body": "No version" })).await.0, StatusCode::CONFLICT);
+        let (_, versions) = bob.get(&format!("{home}/versions")).await;
+        assert_eq!(versions.as_array().unwrap().len(), 2);
+        let (_, first) = bob.get(&format!("{home}/versions/1")).await;
+        assert_eq!(first["body"], "About Home, @Bob");
+
+        // Moving, but not into itself or anything below it.
+        let guide = format!("{pages}/{}", ids[1]);
+        for parent in [&ids[1], &ids[2]] {
+            assert_eq!(ada.patch(&guide, json!({ "parent": parent })).await.0, StatusCode::BAD_REQUEST);
+        }
+        ada.patch(&format!("{pages}/{}", ids[3]), json!({ "parent": null, "before": ids[0] })).await;
+        assert_eq!(order().await, ["Other", "Home", "Guide", "Start"]);
+        ada.patch(&format!("{pages}/{}", ids[3]), json!({ "parent": ids[0], "before": ids[2] })).await;
+        assert_eq!(order().await, ["Home", "Guide", "Other", "Start"]);
+
+        let (_, hits) = bob.get(&format!("{pages}/search?q=about")).await;
+        assert_eq!(hits.as_array().unwrap().len(), 3);
+        let (_, hits) = bob.get(&format!("{pages}/search?q=GUIDE")).await;
+        assert_eq!((&hits[0]["title"], &hits[0]["part"]), (&json!("Guide"), &json!("About Guide, @Bob")));
+        // What was below a deleted page moves up.
+        assert_eq!(ada.delete(&guide).await.0, StatusCode::NO_CONTENT);
+        let (_, all) = bob.get(&pages).await;
+        assert_eq!((&all[2]["title"], &all[2]["parent"]), (&json!("Start"), &json!(ids[0])));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn test_cases_and_runs() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let (tests, runs) = (format!("{base}/tests"), format!("{base}/test-runs"));
+        assert_eq!(
+            ada.post(&runs, json!({ "name": "R" })).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let steps = json!([{ "action": "Open it", "expected": "It opens" }]);
+        for (title, area) in [
+            ("Sign in", "Accounts"),
+            ("Sign out", "Accounts"),
+            ("Pay", "Shop"),
+        ] {
+            let new = json!({ "title": title, "area": area, "steps": steps, "items": [3, 1, 3] });
+            let (status, case) = ada.post(&tests, new).await;
+            assert_eq!(
+                (status, &case["items"]),
+                (StatusCode::CREATED, &json!([1, 3])),
+                "{case}"
+            );
+        }
+        assert_eq!(
+            ada.post(&tests, json!({ "title": "X", "steps": [{ "action": "" }] }))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            ada.get(&format!("{tests}/areas")).await.1,
+            json!(["Accounts", "Shop"])
+        );
+        assert_eq!(ada.page(&format!("{tests}?q=sign")).await.len(), 2);
+        assert_eq!(
+            ada.page(&format!("{tests}?item=3&area=Shop")).await.len(),
+            1
+        );
+
+        let (status, run) = ada
+            .post(
+                &runs,
+                json!({ "name": "Before release", "areas": ["Accounts"] }),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{run}");
+        assert_eq!(run["results"].as_array().unwrap().len(), 2);
+        let one = format!("{runs}/1");
+        let result = |at: usize| {
+            format!(
+                "{one}/results/{}",
+                run["results"][at]["case_id"].as_str().unwrap()
+            )
+        };
+        // Two people at once, each on their own case.
+        let (first, second) = (result(0), result(1));
+        let (a, b) = tokio::join!(
+            ada.put(&first, json!({ "outcome": "passed" })),
+            ada.put(
+                &second,
+                json!({ "outcome": "failed", "note": "Nothing happens", "bug": 7 })
+            ),
+        );
+        assert_eq!((a.0, b.0), (StatusCode::NO_CONTENT, StatusCode::NO_CONTENT));
+        // Later changes to a case leave the run as it was.
+        let change = json!({ "title": "Changed", "rev": 1 });
+        assert_eq!(
+            ada.put(&format!("{tests}/1"), change.clone()).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            ada.put(&format!("{tests}/1"), change).await.0,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            ada.delete(&format!("{tests}/2")).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let (_, seen) = ada.get(&one).await;
+        assert_eq!(seen["results"][0]["title"], "Sign in");
+        assert_eq!(
+            (
+                &seen["tally"]["passed"],
+                &seen["tally"]["failed"],
+                &seen["results"][1]["bug"]
+            ),
+            (&json!(1), &json!(1), &json!(7))
+        );
+        ada.patch(&one, json!({ "open": false })).await;
+        assert_eq!(
+            ada.put(&first, json!({ "outcome": null })).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(ada.page(&runs).await[0]["open"], false);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn package_feeds() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let publish = |version: &str, data: &str, integrity: &str| {
+            use base64::Engine;
+            json!({
+                "name": "@acme/ui",
+                "dist-tags": { "latest": version },
+                "versions": { version: {
+                    "name": "@acme/ui", "version": version, "description": "Buttons",
+                    "dist": { "integrity": integrity, "tarball": "http://elsewhere/x.tgz" },
+                } },
+                "_attachments": { "x.tgz": { "data": base64::engine::general_purpose::STANDARD.encode(data) } },
+            })
+        };
+        let npm = format!("{base}/npm/@acme%2fui");
+        assert_eq!(ada.get(&npm).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(ada.put(&npm, publish("1.0.0", "one", "sha512-wrong")).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ada.put(&npm, json!({ "name": "x" })).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ada.put(&format!("{base}/npm/other"), publish("1.0.0", "one", "")).await.0, StatusCode::BAD_REQUEST);
+        for (version, data) in [("1.0.0", "one"), ("1.1.0", "two")] {
+            let (status, answer) = ada.put(&npm, publish(version, data, "")).await;
+            assert_eq!(status, StatusCode::CREATED, "{answer}");
+        }
+        // A version never changes once it is out.
+        assert_eq!(ada.put(&npm, publish("1.0.0", "changed", "")).await.0, StatusCode::FORBIDDEN);
+        let (_, about) = ada.get(&npm).await;
+        assert_eq!(about["dist-tags"], json!({ "latest": "1.1.0" }));
+        let tarball = about["versions"]["1.0.0"]["dist"]["tarball"].as_str().unwrap();
+        assert!(tarball.ends_with("/api/orgs/acme/projects/WEB/npm/@acme%2fui/-/ui-1.0.0.tgz"), "{tarball}");
+        let path = tarball.split("/api").nth(1).unwrap();
+        assert_eq!(ada.get(path).await.0, StatusCode::OK);
+
+        let file = format!("{base}/files/tool/2.0/tool.exe");
+        assert_eq!(ada.put(&file, json!("contents")).await.0, StatusCode::CREATED);
+        assert_eq!(ada.put(&file, json!("other")).await.0, StatusCode::CONFLICT);
+        assert_eq!(ada.put(&format!("{base}/files/tool/2.0/notes.txt"), json!("x")).await.0, StatusCode::CREATED);
+        assert_eq!(ada.put(&format!("{base}/files/tool/..%2f/x"), json!("x")).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(ada.get(&file).await.0, StatusCode::OK);
+        let (_, all) = ada.get(&format!("{base}/packages")).await;
+        assert_eq!((&all[0]["name"], &all[0]["versions"][0]["version"]), (&json!("@acme/ui"), &json!("1.1.0")));
+        assert_eq!(all[1]["versions"][0]["files"].as_array().unwrap().len(), 2);
+
+        // Deleting the newest one gives its tag back to the one before.
+        let gone = format!("{base}/packages?name=@acme%2fui&version=1.1.0");
+        assert_eq!(ada.delete(&gone).await.0, StatusCode::NO_CONTENT);
+        assert_eq!(ada.get(&npm).await.1["dist-tags"]["latest"], "1.0.0");
+        ada.delete(&format!("{base}/packages?name=@acme%2fui&version=1.0.0")).await;
+        ada.delete(&format!("{base}/packages?name=tool&version=2.0")).await;
+        assert_eq!(ada.get("/orgs/acme").await.1["storage_bytes"], 0);
+        assert_eq!(guest.db.stored_files().await.unwrap(), 0);
+    })
+    .await;
+}
+
+/// Waits until this many emails were sent, and returns the last one.
+async fn letters(guest: &Client, count: usize) -> mail::Letter {
+    for _ in 0..100 {
+        let kept = guest.state.mail.kept();
+        if kept.len() >= count {
+            assert_eq!(kept.len(), count);
+            return kept.last().unwrap().clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!(
+        "only {} emails: {:?}",
+        guest.state.mail.kept().len(),
+        guest.state.mail.kept()
+    );
+}
+
+/// The secret at the end of the link in an email.
+fn secret_in(letter: &mail::Letter) -> String {
+    let link = letter
+        .text
+        .lines()
+        .find(|line| line.starts_with("http://slipway.test/"))
+        .unwrap();
+    link.rsplit('/').next().unwrap().to_owned()
+}
+
+#[tokio::test]
+async fn emails() {
+    with_config(
+        |config| config.smtp_url = Some("test:".into()),
+        |guest| async move {
+            let ada = guest.sign_up("Ada").await;
+            let confirm = letters(&guest, 1).await;
+            assert_eq!(
+                (confirm.to.as_str(), confirm.subject.as_str()),
+                ("ada@example.com", "Confirm your email address")
+            );
+            assert_eq!(ada.get("/me").await.1["verified"], false);
+            let token = secret_in(&confirm);
+            // A link does only what it was sent for, and only once.
+            let new = |token: &str| json!({ "token": token, "password": "a whole new password" });
+            assert_eq!(
+                guest.post("/auth/reset", new(&token)).await.0,
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                guest
+                    .post("/auth/confirm", json!({ "token": token }))
+                    .await
+                    .0,
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(
+                guest
+                    .post("/auth/confirm", json!({ "token": token }))
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(ada.get("/me").await.1["verified"], true);
+
+            // Asking for a new password tells nobody who has an account.
+            for email in ["nobody@example.com", "Ada@example.com"] {
+                let (status, body) = guest.post("/auth/forgot", json!({ "email": email })).await;
+                assert_eq!((status, body), (StatusCode::NO_CONTENT, Value::Null));
+            }
+            let token = secret_in(&letters(&guest, 2).await);
+            assert_eq!(
+                guest
+                    .post(
+                        "/auth/reset",
+                        json!({ "token": token, "password": "short" })
+                    )
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                guest.post("/auth/reset", new(&token)).await.0,
+                StatusCode::OK
+            );
+            assert_eq!(ada.get("/me").await.0, StatusCode::UNAUTHORIZED);
+            assert_eq!(
+                guest.post("/auth/reset", new(&token)).await.0,
+                StatusCode::BAD_REQUEST
+            );
+            let sign_in =
+                |password: &str| json!({ "email": "ada@example.com", "password": password });
+            assert_eq!(
+                guest.post("/auth/login", sign_in(PASSWORD)).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                guest
+                    .post("/auth/login", sign_in("a whole new password"))
+                    .await
+                    .0,
+                StatusCode::OK
+            );
+            // Nobody's mailbox can be flooded.
+            for _ in 0..6 {
+                guest
+                    .post("/auth/forgot", json!({ "email": "ada@example.com" }))
+                    .await;
+            }
+            letters(&guest, 4).await;
+
+            // Invitations, and news for people who are not looking.
+            let bob = guest.sign_up("Bob").await;
+            let token = secret_in(&letters(&guest, 5).await);
+            guest.post("/auth/confirm", json!({ "token": token })).await;
+            bob.create_org("acme").await;
+            bob.create_project("acme", "web").await;
+            bob.post(
+                "/orgs/acme/invitations",
+                json!({ "email": "cy@example.com", "role": "member" }),
+            )
+            .await;
+            let invitation = letters(&guest, 6).await;
+            assert_eq!(invitation.subject, "Bob invited you to acme");
+            let cy = guest.sign_up("Cy").await;
+            let confirm = secret_in(&letters(&guest, 7).await);
+            assert_eq!(
+                cy.post(
+                    &format!("/invitations/{}/accept", secret_in(&invitation)),
+                    json!({})
+                )
+                .await
+                .0,
+                StatusCode::OK
+            );
+            let cy_id = cy.id().await;
+            bob.post(
+                "/orgs/acme/projects/WEB/members",
+                json!({ "user_id": cy_id, "role": "member" }),
+            )
+            .await;
+            let assign =
+                |title: &str| json!({ "type": "task", "title": title, "assignee_id": cy_id });
+            // Not to an address that nobody confirmed.
+            bob.item(assign("One")).await;
+            mail::send_news(&guest.state, Duration::ZERO).await.unwrap();
+            guest
+                .post("/auth/confirm", json!({ "token": confirm }))
+                .await;
+            bob.item(assign("Two")).await;
+            mail::send_news(&guest.state, Duration::from_secs(60))
+                .await
+                .unwrap();
+            letters(&guest, 7).await;
+            mail::send_news(&guest.state, Duration::ZERO).await.unwrap();
+            let news = letters(&guest, 8).await;
+            assert_eq!(
+                (news.to.as_str(), news.subject.as_str()),
+                ("cy@example.com", "Bob assigned this to you: WEB-2 Two")
+            );
+            assert!(
+                news.text
+                    .contains("http://slipway.test/o/acme/p/WEB/board?item=2"),
+                "{}",
+                news.text
+            );
+            // Once, not again, and not to those who don't want it.
+            cy.patch("/me", json!({ "mail_me": false })).await;
+            bob.item(assign("Three")).await;
+            for _ in 0..2 {
+                mail::send_news(&guest.state, Duration::ZERO).await.unwrap();
+            }
+            letters(&guest, 8).await;
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn closed_sign_up() {
+    with_config(|config| config.open_sign_up = false, |guest| async move {
+        // Whoever comes first sets the server up.
+        assert_eq!(guest.get("/settings").await.1["open_sign_up"], true);
+        let ada = guest.sign_up("Ada").await;
+        assert_eq!(guest.get("/settings").await.1["open_sign_up"], false);
+        ada.create_org("acme").await;
+        let new = |email: &str, invitation: Value| json!({ "name": "Bob", "email": email, "password": PASSWORD, "invitation": invitation });
+        assert_eq!(guest.post("/auth/signup", new("bob@example.com", Value::Null)).await.0, StatusCode::FORBIDDEN);
+        let invite = json!({ "email": "bob@example.com", "role": "member" });
+        let (_, made) = ada.post("/orgs/acme/invitations", invite).await;
+        // Knowing that someone was invited is not enough, and nor is a link meant for them.
+        assert_eq!(guest.post("/auth/signup", new("bob@example.com", Value::Null)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(guest.post("/auth/signup", new("eve@example.com", made["token"].clone())).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(guest.post("/auth/signup", new("bob@example.com", made["token"].clone())).await.0, StatusCode::CREATED);
+        assert_eq!(guest.post("/auth/forgot", json!({ "email": "bob@example.com" })).await.0, StatusCode::BAD_REQUEST);
+    })
+    .await;
+}
+
+/// A single sign-on service that says whatever the test wants.
+#[derive(Clone, Default)]
+struct Service {
+    claims: Arc<std::sync::Mutex<Value>>,
+}
+
+impl Service {
+    async fn start() -> (Self, String) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}", listener.local_addr().unwrap());
+        let service = Self::default();
+        let (about, claims) = (issuer.clone(), service.claims.clone());
+        let discovery = move || async move {
+            axum::Json(
+                json!({ "issuer": about, "authorization_endpoint": format!("{about}/authorize"), "token_endpoint": format!("{about}/token") }),
+            )
+        };
+        let token = move |form: String| async move {
+            use base64::Engine;
+            assert!(
+                form.contains("client_secret=hush") && form.contains("code_verifier="),
+                "{form}"
+            );
+            let claims = claims.lock().unwrap().to_string();
+            let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims);
+            axum::Json(json!({ "id_token": format!("e30.{claims}.sig") }))
+        };
+        let router = axum::Router::new()
+            .route(
+                "/.well-known/openid-configuration",
+                axum::routing::get(discovery),
+            )
+            .route("/token", axum::routing::post(token));
+        tokio::spawn(axum::serve(listener, router).into_future());
+        (service, issuer)
+    }
+
+    /// Goes through a sign-in in a browser of its own. Returns where it ends and the session.
+    async fn sign_in(&self, guest: &Client, change: Value) -> (String, Option<String>) {
+        let begun = guest.visit("/auth/sso/start?next=/o/acme", None).await;
+        let to = begun.headers()[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let cookie = begun.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        let part = |name: &str| {
+            to.split(&format!("{name}="))
+                .nth(1)
+                .unwrap()
+                .split('&')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
+        let issuer = to.split("/authorize").next().unwrap();
+        let mut claims = json!({
+            "iss": issuer, "aud": "slipway", "exp": 4_000_000_000_i64, "nonce": part("nonce"),
+            "sub": "42", "email": "Ada@example.com", "email_verified": true, "name": "Ada L",
+        });
+        claims
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        *self.claims.lock().unwrap() = claims;
+        let back = format!("/auth/sso/callback?code=abc&state={}", part("state"));
+        // Without the cookie of the browser that began it, nothing happens.
+        let other = guest.visit(&back, None).await;
+        assert_eq!(other.headers()[header::LOCATION], "/?sso=refused");
+        let done = guest.visit(&back, Some(&cookie)).await;
+        let session = done
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok());
+        let session = session
+            .filter_map(|v| v.split(';').next())
+            .find(|v| v.starts_with("slipway_session="));
+        (
+            done.headers()[header::LOCATION].to_str().unwrap().into(),
+            session.map(str::to_owned),
+        )
+    }
+}
+
+impl Client {
+    async fn visit(&self, path: &str, cookie: Option<&str>) -> axum::response::Response {
+        let mut request = Request::builder().uri(format!("/api{path}"));
+        if let Some(cookie) = cookie {
+            request = request.header(header::COOKIE, cookie);
+        }
+        self.app
+            .clone()
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+
+    fn with_cookie(&self, cookie: &str) -> Self {
+        Self {
+            cookie: Some(cookie.to_owned()),
+            ..self.clone()
+        }
+    }
+}
+
+#[tokio::test]
+async fn single_sign_on() {
+    let (service, issuer) = Service::start().await;
+    let sso = SsoConfig {
+        name: "Example".into(),
+        issuer,
+        client_id: "slipway".into(),
+        client_secret: "hush".into(),
+        trust_email: false,
+    };
+    with_config(
+        |config| config.sso = Some(sso),
+        |guest| async move {
+            assert_eq!(guest.get("/settings").await.1["sso"], "Example");
+            // Someone made an account with an address that is not theirs, and waits.
+            let squatter = guest.sign_up("Ada").await;
+            for wrong in [
+                json!({ "aud": "other" }),
+                json!({ "exp": 1 }),
+                json!({ "nonce": "x" }),
+                json!({ "iss": "http://elsewhere" }),
+                json!({ "email_verified": false }),
+                json!({ "email": null }),
+            ] {
+                let (to, session) = service.sign_in(&guest, wrong.clone()).await;
+                assert_eq!((to.as_str(), session), ("/?sso=refused", None), "{wrong}");
+            }
+            let (to, session) = service.sign_in(&guest, json!({})).await;
+            assert_eq!(to, "/o/acme");
+            let ada = guest.with_cookie(&session.unwrap());
+            let (_, me) = ada.get("/me").await;
+            assert_eq!(
+                (&me["email"], &me["verified"], &me["has_password"]),
+                (&json!("ada@example.com"), &json!(true), &json!(false))
+            );
+            // The real owner has the account now, and the other one is out for good.
+            assert_eq!(squatter.get("/me").await.0, StatusCode::UNAUTHORIZED);
+            let old = json!({ "email": "ada@example.com", "password": PASSWORD });
+            assert_eq!(
+                guest.post("/auth/login", old).await.0,
+                StatusCode::UNAUTHORIZED
+            );
+            // Known by who they are from now on, whatever their address becomes.
+            let (_, session) = service
+                .sign_in(&guest, json!({ "email": "new@example.com" }))
+                .await;
+            let (_, again) = guest.with_cookie(&session.unwrap()).get("/me").await;
+            assert_eq!(again["id"], me["id"]);
+            // Someone new gets an account.
+            let (_, session) = service
+                .sign_in(
+                    &guest,
+                    json!({ "sub": "43", "email": "bob@example.com", "name": "Bob" }),
+                )
+                .await;
+            assert_eq!(
+                guest.with_cookie(&session.unwrap()).get("/me").await.1["name"],
+                "Bob"
+            );
+            // Never on to another website.
+            let elsewhere = guest
+                .visit("/auth/sso/start?next=//evil.example", None)
+                .await;
+            assert_eq!(elsewhere.status(), StatusCode::SEE_OTHER);
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn webhooks_and_audit_log() {
+    // Somewhere for the calls to arrive.
+    let (sender, mut calls) =
+        tokio::sync::mpsc::unbounded_channel::<(axum::http::HeaderMap, String)>();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/hook", listener.local_addr().unwrap());
+    let refuse = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let refusing = refuse.clone();
+    let receive = move |headers: axum::http::HeaderMap, body: String| async move {
+        sender.send((headers, body)).unwrap();
+        if refusing.load(std::sync::atomic::Ordering::Relaxed) {
+            StatusCode::BAD_GATEWAY
+        } else {
+            StatusCode::OK
+        }
+    };
+    let router = axum::Router::new().route("/hook", axum::routing::post(receive));
+    tokio::spawn(axum::serve(listener, router).into_future());
+
+    with_config(
+        |config| config.private_hooks = true,
+        |guest| async move {
+            let ada = ada_with_project(&guest).await;
+            let bob = guest.sign_up("Bob").await;
+            ada.bring_in(&bob, "acme", "member").await;
+            let base = "/orgs/acme/projects/WEB";
+            let hooks = format!("{base}/hooks");
+            ada.post(
+                &format!("{base}/members"),
+                json!({ "user_id": bob.id().await, "role": "member" }),
+            )
+            .await;
+            let new = json!({ "url": address, "events": ["item"] });
+            assert_eq!(bob.post(&hooks, new.clone()).await.0, StatusCode::FORBIDDEN);
+            for wrong in [
+                json!({ "url": "nonsense", "events": ["item"] }),
+                json!({ "url": address, "events": [] }),
+                json!({ "url": address, "events": ["x"] }),
+            ] {
+                assert_eq!(ada.post(&hooks, wrong).await.0, StatusCode::BAD_REQUEST);
+            }
+            let (status, hook) = ada.post(&hooks, new).await;
+            assert_eq!(status, StatusCode::CREATED, "{hook}");
+            tokio::spawn(hooks::listen(guest.state.clone()));
+            // Gives the listener time to connect to the database's news.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+
+            ada.item(json!({ "type": "task", "title": "T" })).await;
+            ada.post(
+                &format!("{base}/sprints"),
+                json!({ "name": "S", "start": "2030-01-01", "end": "2030-01-02" }),
+            )
+            .await;
+            let deliver = async || {
+                for _ in 0..100 {
+                    if hooks::deliver_next(&guest.state).await.unwrap() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                }
+                panic!("nothing to deliver");
+            };
+            deliver().await;
+            let (headers, body) = calls.recv().await.unwrap();
+            let sent: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(
+                (&sent["event"], &sent["number"], &sent["project"]),
+                (&json!("item"), &json!(1), &json!("WEB"))
+            );
+            // Signed, so the receiver can tell that it is genuine.
+            use hmac::Mac;
+            let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(
+                hook["secret"].as_str().unwrap().as_bytes(),
+            )
+            .unwrap();
+            mac.update(body.as_bytes());
+            let signature = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+            assert_eq!(headers["x-slipway-signature"], signature);
+
+            // What fails is tried again later, or at once when someone asks.
+            refuse.store(true, std::sync::atomic::Ordering::Relaxed);
+            let one = format!("{hooks}/{}", hook["id"].as_str().unwrap());
+            ada.post(&format!("{one}/ping"), json!({})).await;
+            deliver().await;
+            calls.recv().await.unwrap();
+            assert!(!hooks::deliver_next(&guest.state).await.unwrap());
+            let (_, seen) = ada.get(&hooks).await;
+            let last = &seen[0]["deliveries"][0];
+            assert_eq!(
+                (&last["status"], &last["answer"]),
+                (&json!("waiting"), &json!("502 Bad Gateway"))
+            );
+            assert_eq!(seen[0]["deliveries"][1]["status"], "sent");
+            refuse.store(false, std::sync::atomic::Ordering::Relaxed);
+            let again = format!("{one}/deliveries/{}/again", last["id"].as_str().unwrap());
+            assert_eq!(ada.post(&again, json!({})).await.0, StatusCode::ACCEPTED);
+            deliver().await;
+            assert_eq!(
+                ada.get(&hooks).await.1[0]["deliveries"][0]["status"],
+                "sent"
+            );
+            assert!(!seen.to_string().contains(hook["secret"].as_str().unwrap()));
+
+            // The audit log has all of it, for admins only.
+            ada.delete(&one).await;
+            assert_eq!(bob.get("/orgs/acme/audit").await.0, StatusCode::FORBIDDEN);
+            let log = ada.page("/orgs/acme/audit").await;
+            let actions: Vec<_> = log.iter().map(|e| e["action"].as_str().unwrap()).collect();
+            assert_eq!(
+                actions,
+                [
+                    "hook.removed",
+                    "hook.added",
+                    "project.access",
+                    "member.joined",
+                    "member.invited",
+                    "project.created"
+                ]
+            );
+            assert_eq!(log[2]["target"], "Bob in WEB as member");
+        },
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn webhooks_stay_out_of_the_servers_own_network() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let hooks = "/orgs/acme/projects/WEB/hooks";
+        for url in [
+            "http://127.0.0.1:27017/",
+            "http://169.254.169.254/latest",
+            "http://[::1]/",
+            "http://localhost/",
+        ] {
+            assert_eq!(
+                ada.post(hooks, json!({ "url": url, "events": ["item"] }))
+                    .await
+                    .0,
+                StatusCode::BAD_REQUEST,
+                "{url}"
+            );
+        }
+        // A name that leads there is only found out when it is called.
+        let named = json!({ "url": "http://localhost./", "events": ["item"] });
+        let (status, hook) = ada.post(hooks, named).await;
+        assert_eq!(status, StatusCode::CREATED, "{hook}");
+        ada.post(
+            &format!("{hooks}/{}/ping", hook["id"].as_str().unwrap()),
+            json!({}),
+        )
+        .await;
+        assert!(hooks::deliver_next(&guest.state).await.unwrap());
+        let answer = ada.get(hooks).await.1[0]["deliveries"][0]["answer"].to_string();
+        assert!(answer.contains("not on the internet"), "{answer}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn importing_items() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let bob = guest.sign_up("Bob").await;
+        ada.bring_in(&bob, "acme", "member").await;
+        let base = "/orgs/acme/projects/WEB";
+        let bob_id = bob.id().await;
+        ada.post(&format!("{base}/members"), json!({ "user_id": bob_id, "role": "member" })).await;
+        let import = format!("{base}/import");
+        let item = |source: &str, change: Value| {
+            let mut item = json!({ "source": source, "type": "story", "title": source, "state": "todo" });
+            item.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+            item
+        };
+        let first = json!({ "items": [item("jira:A-1", json!({
+            "type": "epic", "state": "done", "created_at": "2024-03-01T10:00:00Z", "assignee_id": bob_id, "points": 5, "tags": ["old"],
+            "comments": [{ "author": "Kim", "at": "2024-03-02T10:00:00Z", "body": "Hi" }, { "author": "", "body": " " }],
+        }))] });
+        assert_eq!(bob.post(&import, first.clone()).await.0, StatusCode::FORBIDDEN);
+        let (status, done) = ada.post(&import, first).await;
+        assert_eq!((status, &done), (StatusCode::OK, &json!([{ "source": "jira:A-1", "number": 1, "existed": false }])));
+        let (_, epic) = ada.get(&format!("{base}/items/1")).await;
+        assert_eq!((&epic["state"], &epic["created_at"]), (&json!("done"), &json!("2024-03-01T10:00:00Z")));
+        let comments = ada.page(&format!("{base}/items/1/comments")).await;
+        assert_eq!((comments.len(), &comments[0]["author_name"]), (1, &json!("Kim")));
+        // Nobody is flooded with news about old work.
+        assert_eq!(bob.unread().await, Vec::<String>::new());
+
+        // One mistake, and nothing of the batch is kept.
+        for wrong in [json!({ "state": "nope" }), json!({ "title": "" }), json!({ "parent": 99 }), json!({ "type": "epic", "parent": 1 })] {
+            let batch = json!({ "items": [item("jira:A-2", json!({})), item("jira:A-3", wrong)] });
+            let (status, error) = ada.post(&import, batch).await;
+            assert!(status.is_client_error(), "{error}");
+        }
+        assert_eq!(ada.page(&format!("{base}/items")).await.len(), 1);
+        // Doing it again brings only what is missing.
+        let batch = json!({ "items": [item("jira:A-1", json!({ "title": "Changed" })), item("jira:A-2", json!({ "parent": 1 })), item("jira:A-2", json!({}))] });
+        let (_, done) = ada.post(&import, batch).await;
+        let existed: Vec<_> = done.as_array().unwrap().iter().map(|d| d["existed"].as_bool().unwrap()).collect();
+        assert_eq!(existed, [true, false, true]);
+        assert_eq!(ada.get(&format!("{base}/items/1")).await.1["title"], "jira:A-1");
+        assert_eq!(ada.page(&format!("{base}/items?parent=1")).await.len(), 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn nobody_can_take_up_the_whole_server() {
+    with_config(
+        |config| config.rate_limit = 5,
+        |guest| async move {
+            let (ada, bob) = (guest.sign_up("Ada").await, guest.sign_up("Bob").await);
+            for _ in 0..5 {
+                assert_eq!(ada.get("/me").await.0, StatusCode::OK);
+            }
+            assert_eq!(ada.get("/me").await.0, StatusCode::TOO_MANY_REQUESTS);
+            assert_eq!(bob.get("/me").await.0, StatusCode::OK);
+        },
+    )
     .await;
 }

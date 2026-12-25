@@ -1,5 +1,7 @@
 # Built files and packages
 /target
+/data
+/backups
 node_modules
 /web/dist
 *.log

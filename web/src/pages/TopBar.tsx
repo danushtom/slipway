@@ -4,13 +4,16 @@ import { useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { api } from "../api";
-import type { User } from "../api";
+import type { Me, User } from "../api";
 import { NotificationBell } from "../NotificationBell";
 import { SearchSelect } from "../SearchSelect";
+import { TokensDialog } from "../TokensDialog";
 import { Person } from "../ui";
 import { ProfileDialog } from "./ProfileDialog";
+import { useServerSettings } from "./SignIn";
 
 export function useSignOut(goTo = "/") {
   const client = useQueryClient();
@@ -46,8 +49,22 @@ function OrgSwitcher({ current }: { current: string }) {
   );
 }
 
+/** Reminds people to confirm their address, where the server can send email. */
+function ConfirmReminder() {
+  const me = useQuery<Me | null>({ queryKey: ["me"], queryFn: api.me, enabled: false }).data;
+  const settings = useServerSettings().data;
+  const send = useMutation({ mutationFn: api.sendConfirmation, onError: (error) => toast.error(error.message) });
+  if (!me || me.verified || !settings?.mail) return null;
+  return (
+    <p className="order-last -mx-4 flex w-screen flex-wrap items-center justify-center gap-x-2 border-t bg-amber-50 px-4 py-1.5 text-center">
+      {send.isSuccess ? <>A new link is on its way to {me.email}.</> : <>Confirm your email address with the link sent to {me.email}. <Button variant="link" size="sm" className="h-auto p-0" pending={send.isPending} onClick={() => send.mutate()}>Send it again</Button></>}
+    </p>
+  );
+}
+
 export function TopBar({ me, org, children }: { me: User; org?: string; children?: ReactNode }) {
   const [editing, setEditing] = useState(false);
+  const [tokens, setTokens] = useState(false);
   const signOut = useSignOut();
   return (
     <header className="flex min-h-12 flex-wrap items-center gap-x-4 border-b px-4 text-sm max-lg:gap-x-3 max-sm:gap-x-2">
@@ -70,10 +87,13 @@ export function TopBar({ me, org, children }: { me: User; org?: string; children
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => setEditing(true)}>Your profile</DropdownMenuItem>
+            <DropdownMenuItem onSelect={() => setTokens(true)}>Access tokens</DropdownMenuItem>
             <DropdownMenuItem disabled={signOut.isPending} onSelect={() => signOut.mutate()}>Sign out</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
+      <ConfirmReminder />
+      {tokens && <TokensDialog onClose={() => setTokens(false)} />}
       {editing && <ProfileDialog me={me} onClose={() => setEditing(false)} />}
     </header>
   );

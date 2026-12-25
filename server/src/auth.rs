@@ -21,10 +21,15 @@ use crate::{
     AppState,
     db::Db,
     error::{ApiError, ApiResult},
+    limiter::source,
     models::{Org, OrgRole, Project, Role, Session, User},
 };
 
 const COOKIE: &str = "slipway_session";
+/// Makes tokens easy to recognise, also for programs that look for leaked secrets.
+pub const TOKEN_PREFIX: &str = "slipway_";
+/// Wrong tokens allowed from one source in 15 minutes.
+const WRONG_TOKENS: u32 = 100;
 const SESSION_LENGTH: Duration = Duration::from_secs(60 * 60 * 24 * 14);
 
 /// Each hash takes about 20 MB, so only a few run at once. Without a limit, a burst of
@@ -59,6 +64,8 @@ pub async fn hash_password(password: String) -> ApiResult<String> {
 pub async fn verify_password(password: String, hash: Option<String>) -> ApiResult<bool> {
     let _permit = HASHING.acquire().await.map_err(internal)?;
     tokio::task::spawn_blocking(move || {
+        // Someone who only ever used single sign-on has no password.
+        let hash = hash.filter(|hash| !hash.is_empty());
         let known = hash.is_some();
         let hash = hash.unwrap_or_else(|| DUMMY_HASH.clone());
         let parsed = PasswordHash::new(&hash).map_err(internal)?;
@@ -126,10 +133,87 @@ pub fn session_id(headers: &HeaderMap) -> Option<String> {
         .map(|(_, value)| digest(value))
 }
 
-/// The signed-in user. A handler that takes this can only run with a valid session.
+/// Whoever sent the request, known by their session or by an access token.
 pub struct CurrentUser(pub User);
 
 impl FromRequestParts<AppState> for CurrentUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
+        let header = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok());
+        let Some(header) = header else {
+            let user = SessionUser::from_request_parts(parts, state).await?.0;
+            state
+                .limiter
+                .hit(&format!("user {}", user.id), state.rate_limit)?;
+            return Ok(Self(user));
+        };
+        let token = header
+            .split_once(' ')
+            .filter(|(way, _)| way.eq_ignore_ascii_case("bearer"));
+        let (_, token) =
+            token.ok_or(ApiError::Unauthorized("Send the token as a bearer token."))?;
+        let writing = !matches!(parts.method, Method::GET | Method::HEAD);
+        let user = user_for_token(state, token.trim(), writing).await;
+        if matches!(user, Err(ApiError::Unauthorized(_))) {
+            state.limiter.hit(
+                &format!("token {}", source(&parts.extensions)),
+                WRONG_TOKENS,
+            )?;
+        }
+        let user = user?;
+        state
+            .limiter
+            .hit(&format!("user {}", user.id), state.rate_limit)?;
+        Ok(Self(user))
+    }
+}
+
+/// The owner of an access token, if it is valid and allows what it is used for.
+pub async fn user_for_token(state: &AppState, token: &str, writing: bool) -> ApiResult<User> {
+    const WRONG: ApiError = ApiError::Unauthorized("That access token is not valid.");
+    if !token.starts_with(TOKEN_PREFIX) {
+        return Err(WRONG);
+    }
+    let now = DateTime::now();
+    let filter = doc! {
+        "_id": digest(token),
+        "$or": [{ "expires_at": null }, { "expires_at": { "$gt": now } }],
+    };
+    let found = state
+        .db
+        .tokens()
+        .find_one(filter.clone())
+        .await?
+        .ok_or(WRONG)?;
+    if writing && !found.can_write {
+        return Err(ApiError::Forbidden("This access token can only read."));
+    }
+    // Once a minute is precise enough, and saves a write for every request.
+    let minute_ago = now.timestamp_millis() - 60_000;
+    if found
+        .last_used_at
+        .is_none_or(|at| at.timestamp_millis() < minute_ago)
+    {
+        let used = doc! { "$set": { "last_used_at": now } };
+        state.db.tokens().update_one(filter, used).await?;
+    }
+    state
+        .db
+        .users()
+        .find_one(doc! { "_id": found.user_id })
+        .await?
+        .ok_or(WRONG)
+}
+
+/// Someone signed in with a browser. Used where an access token must not be enough, such as
+/// for changing the password or making more tokens.
+pub struct SessionUser(pub User);
+
+impl FromRequestParts<AppState> for SessionUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {

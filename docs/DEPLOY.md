@@ -1,0 +1,111 @@
+# Running Slipway on a server
+
+You need a Linux server with Docker, 2 GB of memory or more, and a domain name that points
+at it. Ports 80 and 443 have to be reachable.
+
+```sh
+git clone <this repository> slipway && cd slipway
+cp .env.example .env      # then fill in your domain
+docker compose up -d --build
+```
+
+Open `https://your-domain` and create the first account. After that, people need an
+invitation, unless you set `SLIPWAY_SIGN_UP=open`.
+
+| Service | What it does |
+|---|---|
+| `proxy` | Caddy. Gets the HTTPS certificate by itself and renews it |
+| `slipway` | The application |
+| `mongo` | The database, as a replica set of one. Not reachable from outside |
+| `backup` | Makes a backup every day |
+| `runner` | Carries out pipelines. Only with `--profile runner`; see [PIPELINES.md](PIPELINES.md) |
+
+To try it on your own computer, set `SLIPWAY_DOMAIN=localhost`. The browser will warn once
+about the certificate, because Caddy made it itself.
+
+## Updating
+
+```sh
+docker compose run --rm backup once
+git pull
+docker compose up -d --build
+```
+
+The server upgrades the database by itself when it starts. An older version can't read an
+upgraded database, so going back means restoring the backup.
+
+## Backups
+
+A backup holds the database, all repositories and the key for pipeline secrets, so whoever
+has one has everything. They are in `./backups`, which should be copied to another place
+every day, for example with `rclone` or `restic`.
+
+```sh
+docker compose run --rm backup list
+docker compose stop slipway
+docker compose run --rm backup restore 2027-01-31-030000
+docker compose start slipway
+```
+
+What was there before a restore is not deleted but put aside in the data volume, in the
+folder that the restore names at the end. Later backups leave it out. It takes up space until
+you delete that folder.
+
+Try this once before you need it.
+
+## Email
+
+Set `SLIPWAY_SMTP_URL` and `SLIPWAY_MAIL_FROM`. Without them, invitations are links to pass
+on by hand, and someone who forgot their password needs you:
+
+```sh
+docker compose exec slipway slipway reset-password someone@example.com
+```
+
+## Single sign-on
+
+Any OpenID Connect service works. Register an application there with this address to return
+to: `https://your-domain/api/auth/sso/callback`.
+
+| Service | `SLIPWAY_SSO_ISSUER` | Also |
+|---|---|---|
+| Google | `https://accounts.google.com` | |
+| Microsoft Entra ID | `https://login.microsoftonline.com/<tenant id>/v2.0` | `SLIPWAY_SSO_TRUST_EMAIL=true`, and only with your own tenant's id |
+| Keycloak | `https://keycloak.example.com/realms/<realm>` | |
+
+People are recognised by the email address the first time, and by who they are to the
+service from then on. New people still need an invitation where sign-up is not open.
+
+## All settings
+
+| Name | Default | Purpose |
+|---|---|---|
+| `SLIPWAY_ADDR` | `127.0.0.1:4000` | Address to listen on |
+| `SLIPWAY_URL` | from the above | Address people use, for links and single sign-on |
+| `SLIPWAY_MONGO_URI` | `mongodb://127.0.0.1:27017` | MongoDB, version 8, as a replica set |
+| `SLIPWAY_DB` | `slipway` | Database name |
+| `SLIPWAY_DATA_DIR` | `data` | Folder for repositories and the key for secrets |
+| `SLIPWAY_WEB_DIR` | `web/dist` | Folder with the built interface |
+| `SLIPWAY_SECRET_KEY` | made on the first start | Key for secrets, as 64 hexadecimal digits |
+| `SLIPWAY_SECURE_COOKIE` | `false` | `true` when served over HTTPS |
+| `SLIPWAY_BEHIND_PROXY` | `false` | `true` when a proxy adds `X-Forwarded-For`. Never without one |
+| `SLIPWAY_SIGN_UP` | `open` | `invited` asks new people for an invitation |
+| `SLIPWAY_PASSWORDS` | `on` | `off` leaves single sign-on as the only way in |
+| `SLIPWAY_PLAN_CHANGES` | `open` | `closed` stops owners from switching plan themselves |
+| `SLIPWAY_RATE_LIMIT` | `10000` | Requests one person may make in 15 minutes |
+| `SLIPWAY_SMTP_URL`, `SLIPWAY_MAIL_FROM` | | How to send email, and from whom |
+| `SLIPWAY_SSO_NAME`, `_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_TRUST_EMAIL` | | Single sign-on |
+| `SLIPWAY_PRIVATE_HOOKS` | `false` | `true` lets webhooks call addresses in the server's own network |
+
+The compose file sets the first ones itself and closes sign-up and plan changes.
+
+## Good to know
+
+- One server process is meant to run at a time. Limits on attempts are counted in its memory,
+  and repositories are in its folder.
+- Attached files, artifacts and packages are in the database and repositories in the data
+  volume. Both count towards an organisation's plan. Files are not scanned for viruses.
+- Artifacts are deleted after 30 days, logs of pipelines after 180 and entries of the audit
+  log after two years.
+- With another proxy than Caddy, pass on the `Host` header, add `X-Forwarded-For`, and don't
+  buffer `/api/events`, or live updates stall. Allow uploads of 1 GB if you use packages.

@@ -61,6 +61,7 @@ describe("live notes", () => {
     expect(keys).toContainEqual(["item", "acme/WEB", 4]);
     expect(keys.every((key) => key[1] === "acme/WEB")).toBe(true);
     expect(affected({ topic: "comment", project: null })).toEqual([]);
+    expect(affected({ topic: "from the future" as "item", project: "acme/WEB" })).toEqual([]);
   });
 });
 

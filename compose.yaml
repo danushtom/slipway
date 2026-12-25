@@ -1,0 +1,114 @@
+# Slipway with everything it needs. See docs/DEPLOY.md.
+name: slipway
+
+services:
+  slipway:
+    build: { context: ., target: slipway }
+    image: slipway
+    restart: unless-stopped
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      SLIPWAY_MONGO_URI: mongodb://mongo:27017/?replicaSet=rs0
+      SLIPWAY_BEHIND_PROXY: "true"
+      SLIPWAY_SECURE_COOKIE: ${SLIPWAY_SECURE_COOKIE:-true}
+      SLIPWAY_PLAN_CHANGES: ${SLIPWAY_PLAN_CHANGES:-closed}
+      SLIPWAY_URL: https://${SLIPWAY_DOMAIN:-localhost}
+      SLIPWAY_SIGN_UP: ${SLIPWAY_SIGN_UP:-invited}
+      SLIPWAY_PASSWORDS: ${SLIPWAY_PASSWORDS:-on}
+      SLIPWAY_SMTP_URL: ${SLIPWAY_SMTP_URL:-}
+      SLIPWAY_MAIL_FROM: ${SLIPWAY_MAIL_FROM:-}
+      SLIPWAY_SSO_NAME: ${SLIPWAY_SSO_NAME:-}
+      SLIPWAY_SSO_ISSUER: ${SLIPWAY_SSO_ISSUER:-}
+      SLIPWAY_SSO_CLIENT_ID: ${SLIPWAY_SSO_CLIENT_ID:-}
+      SLIPWAY_SSO_CLIENT_SECRET: ${SLIPWAY_SSO_CLIENT_SECRET:-}
+      SLIPWAY_SSO_TRUST_EMAIL: ${SLIPWAY_SSO_TRUST_EMAIL:-false}
+    volumes:
+      - repositories:/data
+    networks: [front, database]
+
+  # Gets and renews the HTTPS certificate by itself.
+  proxy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [slipway]
+    environment:
+      SLIPWAY_DOMAIN: ${SLIPWAY_DOMAIN:-localhost}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+    networks: [front]
+
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    command: [mongod, --replSet, rs0, --bind_ip_all]
+    volumes:
+      - database:/data/db
+    # Also sets up the replica set on the first start, which transactions need.
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - >-
+          try { quit(rs.status().ok && db.hello().isWritablePrimary ? 0 : 1) }
+          catch { rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] }); quit(1) }
+      interval: 5s
+      timeout: 10s
+      start_period: 60s
+      retries: 10
+    # Nothing outside this network can reach the database, so it has no ports.
+    networks: [database]
+
+  # Makes a backup every day. Copy the folder to another place as well: a backup on the same
+  # disk does not help when that disk is lost.
+  backup:
+    image: mongo:8
+    restart: unless-stopped
+    entrypoint: [bash, /backup.sh]
+    depends_on:
+      mongo: { condition: service_healthy }
+    environment:
+      KEEP: ${SLIPWAY_BACKUPS:-14}
+    volumes:
+      - ./deploy/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+      # Under a name of its own, and without copying anything into it: a new volume takes its
+      # owner from the first container that fills it, which has to be slipway.
+      - type: volume
+        source: repositories
+        target: /repositories
+        volume: { nocopy: true }
+    networks: [database]
+
+  # Carries out pipelines. It controls Docker on this machine, so read "What to know about
+  # safety" in docs/PIPELINES.md first. Starts only when asked for: --profile runner
+  runner:
+    profiles: [runner]
+    build: { context: ., target: runner }
+    image: slipway-runner
+    restart: unless-stopped
+    depends_on: [slipway]
+    environment:
+      SLIPWAY_URL: http://slipway:4000
+      SLIPWAY_RUNNER_TOKEN: ${SLIPWAY_RUNNER_TOKEN:-}
+      SLIPWAY_RUNNER_JOBS: ${SLIPWAY_RUNNER_JOBS:-1}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [front]
+
+volumes:
+  database:
+  repositories:
+  certificates:
+
+networks:
+  front:
+  database:
+    internal: true

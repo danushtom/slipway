@@ -1,0 +1,6 @@
+{$SLIPWAY_DOMAIN} {
+	# Live updates are sent on as they come instead of being collected first.
+	reverse_proxy slipway:4000 {
+		flush_interval -1
+	}
+}

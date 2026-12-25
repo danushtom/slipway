@@ -6,17 +6,24 @@ rust-version = "1.88"
 
 [dependencies]
 argon2 = { version = "0.5", features = ["std"] }
+base64 = "0.22"
 axum = { version = "0.8", features = ["macros"] }
+chacha20poly1305 = "0.10"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = { version = "0.3", features = ["io"] }
 hex = "0.4"
+hmac = "0.12"
+indexmap = { version = "2", features = ["serde"] }
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
 mongodb = "3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml_ng = "0.10"
 sha2 = "0.10"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["compat", "io"] }
-tower-http = { version = "0.6", features = ["compression-gzip", "fs", "timeout", "trace"] }
+tower-http = { version = "0.6", features = ["compression-gzip", "decompression-gzip", "fs", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

@@ -23,6 +23,34 @@ pub async fn notify(
     people: impl IntoIterator<Item = (ObjectId, Reason)>,
     detail: Option<&str>,
 ) -> ApiResult<Vec<Op>> {
+    let about = About {
+        number: item.number,
+        title: &item.title,
+        label: None,
+        link: None,
+    };
+    tell(db, project, &about, actor, people, detail).await
+}
+
+/// What a notification is about.
+pub struct About<'a> {
+    /// The work item, or 0 for anything else, which then has a label and a link.
+    pub number: i64,
+    pub title: &'a str,
+    pub label: Option<String>,
+    /// Where it is within the project's pages.
+    pub link: Option<String>,
+}
+
+/// As `notify`, for anything in a project.
+pub async fn tell(
+    db: &Db,
+    project: &Project,
+    about: &About<'_>,
+    actor: &User,
+    people: impl IntoIterator<Item = (ObjectId, Reason)>,
+    detail: Option<&str>,
+) -> ApiResult<Vec<Op>> {
     let mut reasons = HashMap::new();
     for (person, reason) in people {
         if person != actor.id {
@@ -46,8 +74,10 @@ pub async fn notify(
             org_id: org.id,
             project_id: project.id,
             path: format!("{}/{}", org.slug, project.key),
-            number: item.number,
-            title: item.title.clone(),
+            number: about.number,
+            title: about.title.to_owned(),
+            label: about.label.clone(),
+            link: about.link.clone(),
             reason,
             detail: detail.map(|text| text.chars().take(200).collect()),
             actor_id: actor.id,

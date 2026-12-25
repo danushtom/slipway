@@ -4,13 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
 import { ApiError, api } from "../api";
 import type { Activity, Item, ItemDetail, ItemFields, Kind, ProjectPath } from "../api";
 import { Attachments } from "../Attachments";
 import { useActivity, useAddComment, useComments, useCreateItem, useDeleteItem, useFollow, useItems, useUpdateItem } from "../data";
 import type { ProjectContext } from "../data";
 import { formatMoment } from "../dates";
+import { AttachButton, SentFiles, WaitingFiles, useWaitingFiles } from "../files";
 import { useDebounced, useGlide, useTitle } from "../hooks";
 import { flatten } from "../lists";
 import { CommentSkeletons, LineSkeletons, LoadMore, PanelSkeleton } from "../loading";
@@ -20,6 +20,7 @@ import { cn } from "@/lib/utils";
 import { isPending, stableKey } from "../pending";
 import { SearchSelect, kindOptions, memberOptions, priorityOptions, sprintOptions, stateOptions } from "../SearchSelect";
 import { ConfirmButton, ErrorText, Field, KINDS, KindIcon, PRIORITIES, Person, itemName, kindLabel, kindLevel } from "../ui";
+import { ItemCode } from "../ItemCode";
 import { OwnFields } from "../OwnFields";
 import { StateBadge, canMove, stateName } from "../states";
 
@@ -75,6 +76,7 @@ export function ItemPanel({ number, context, onClose }: PanelProps) {
           <TextFields item={data} context={context} />
           <Details item={data} context={context} />
           <Attachments item={data} path={key} canEdit={context.canEdit} />
+          <ItemCode item={data} />
           <Children item={data} context={context} />
           <Comments item={data} context={context} />
           <History item={data} context={context} />
@@ -104,7 +106,10 @@ function TextFields({ item, context }: PartProps) {
     if (!draft) return;
     const changes: Partial<ItemFields> = {};
     if (draft.title !== item.title) changes.title = draft.title;
-    if (draft.description !== item.description) changes.description = draft.description;
+    if (draft.description !== item.description) {
+      changes.description = draft.description;
+      changes.mentions = mentionedIn(draft.description, context.project.members);
+    }
     // Shown as saved at once. If the server refuses, the draft comes back to be fixed.
     setDraft(null);
     update.mutate({ number: item.number, rev: item.rev, changes }, { onError: () => setDraft((typed) => typed ?? draft) });
@@ -116,7 +121,10 @@ function TextFields({ item, context }: PartProps) {
         <Input required maxLength={200} readOnly={!context.canEdit} value={shown.title} onChange={(e) => edit({ title: e.target.value })} />
       </Field>
       <Field label="Description">
-        <Textarea rows={6} maxLength={20000} readOnly={!context.canEdit} value={shown.description} onChange={(e) => edit({ description: e.target.value })} />
+        <MentionBox
+          rows={6} maxLength={20000} readOnly={!context.canEdit} placeholder={context.canEdit ? "What is it about? Type @ to mention someone." : undefined}
+          value={shown.description} people={context.project.members} onChange={(description) => edit({ description })}
+        />
       </Field>
       {overtaken && (
         <ErrorText>Someone else changed this text while you were editing. Saving replaces their version; discarding shows it.</ErrorText>
@@ -283,18 +291,33 @@ function Comments({ item, context }: PartProps) {
   const comments = query.data?.pages.flatMap((p) => p.items) ?? [];
   const members = new Map(context.project.members.map((m) => [m.id, m]));
   const [body, setBody] = useState("");
+  const { files, setFiles, add, dropping, target } = useWaitingFiles();
+  const ready = body.trim() !== "" || files.length > 0;
   function send() {
-    if (!body.trim()) return;
+    if (!ready) return;
     setBody("");
-    post.mutate({ body, mentions: mentionedIn(body, context.project.members) }, { onError: () => setBody((typed) => typed || body) });
+    setFiles([]);
+    post.mutate({ body, mentions: mentionedIn(body, context.project.members), files }, {
+      onError: () => {
+        setBody((typed) => typed || body);
+        setFiles((chosen) => (chosen.length ? chosen : files));
+      },
+    });
   }
   return (
     <section>
       <h3 className="mb-2 font-medium">Discussion</h3>
       {context.canEdit && (
-        <form className="mb-4 grid gap-2" onSubmit={(e) => { e.preventDefault(); send(); }}>
-          <MentionBox value={body} people={context.project.members} onChange={setBody} onSubmit={send} />
-          <Button type="submit" variant="outline" className="justify-self-start" disabled={!body.trim()}>Post comment</Button>
+        <form className={cn("mb-4 grid gap-2 rounded-lg transition-shadow duration-150", dropping && "ring-2 ring-primary ring-offset-4")} onSubmit={(e) => { e.preventDefault(); send(); }} {...target}>
+          <MentionBox
+            rows={3} maxLength={10000} aria-label="New comment" placeholder={dropping ? "Drop to add to your comment" : "Write a comment. Type @ to mention someone."}
+            value={body} people={context.project.members} onChange={setBody} onSubmit={send}
+          />
+          <WaitingFiles files={files} onRemove={(file) => setFiles((all) => all.filter((f) => f !== file))} />
+          <div className="flex items-center gap-1">
+            <Button type="submit" variant="outline" disabled={!ready}>Post comment</Button>
+            <AttachButton onFiles={add} />
+          </div>
         </form>
       )}
       {query.isPending && <CommentSkeletons />}
@@ -303,13 +326,14 @@ function Comments({ item, context }: PartProps) {
         {comments.map((c) => (
           <li key={stableKey(c.id)} className={cn("flex gap-2.5 transition-opacity", isPending(c.id) && "opacity-60")}>
             <Person person={members.get(c.author_id) ?? { name: c.author_name, photo: null }} />
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <p><span className="font-medium">{c.author_name}</span> <span className="text-muted-foreground">{formatMoment(c.created_at)}</span></p>
-              <p className="break-words whitespace-pre-wrap">
+              {c.body && <p className="break-words whitespace-pre-wrap">
                 {splitMentions(c.body, context.project.members.filter((m) => c.mentions.includes(m.id))).map((piece, i) =>
                   piece.person ? <span key={i} className="rounded-sm bg-primary/10 px-0.5 font-medium text-primary">{piece.text}</span> : piece.text,
                 )}
-              </p>
+              </p>}
+              <SentFiles files={c.attachments} path={key} />
             </div>
           </li>
         ))}
