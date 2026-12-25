@@ -97,6 +97,8 @@ pub struct Settings {
     sso: Option<String>,
     /// Whether the server can send email.
     mail: bool,
+    /// Address that AI apps connect to.
+    mcp: String,
 }
 
 pub async fn settings(State(state): State<AppState>) -> ApiResult<Json<Settings>> {
@@ -105,6 +107,7 @@ pub async fn settings(State(state): State<AppState>) -> ApiResult<Json<Settings>
         passwords: state.passwords,
         sso: state.sso.as_ref().map(|sso| sso.name.clone()),
         mail: state.mail.is_on(),
+        mcp: format!("{}/mcp", state.mail.base),
     }))
 }
 

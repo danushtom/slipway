@@ -1,20 +1,24 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { FileUpIcon } from "lucide-react";
+import { Suspense, lazy, useState } from "react";
 import type { FormEvent } from "react";
 import { useNavigate } from "react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { api, splitPath } from "../api";
+import { api, projectAt, splitPath } from "../api";
 import type { Project, ProjectSummary } from "../api";
 import { useProject } from "../data";
 import { FieldsEditor } from "../FieldsEditor";
-import { Importer } from "../Importer";
+import { ExportButton, download } from "../exporting";
 import { Webhooks } from "../Webhooks";
 import { WorkflowEditor } from "../WorkflowEditor";
 import { useTitle } from "../hooks";
 import { changeNow } from "../pending";
 import { ConfirmButton, Field, PageHead } from "../ui";
+
+const ItemImport = lazy(() => import("../imports").then((all) => ({ default: all.ItemImport })));
 
 /** 1 January 2024 was a Monday. */
 const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
@@ -24,6 +28,7 @@ export function ProjectSettings() {
   const { org } = splitPath(path);
   const client = useQueryClient();
   const navigate = useNavigate();
+  const [importing, setImporting] = useState(false);
   const save = useMutation({
     mutationFn: (body: { name?: string; description?: string; work_days?: number[] }) => api.updateProject(path, body),
     onMutate: (body) => changeNow<Project>(client, ["project", path], (old) => ({ ...old, ...body })),
@@ -91,7 +96,15 @@ export function ProjectSettings() {
       <div className="mt-10 border-t pt-6"><WorkflowEditor /></div>
       <div className="mt-10 border-t pt-6"><FieldsEditor /></div>
       <Webhooks />
-      <Importer />
+      <section className="mt-10 grid justify-items-start gap-3 border-t pt-6">
+        <h2 className="text-base font-medium">Import and export</h2>
+        <p className="max-w-3xl text-muted-foreground">Bring in items from a spreadsheet, Jira or Azure DevOps. Or take everything with you in one ZIP file: items, comments, sprints, tests and results as tables, pages as Markdown, and all attached files. Repositories are taken out with Git.</p>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" onClick={() => setImporting(true)}><FileUpIcon /> Import items</Button>
+          <ExportButton onExport={() => download(`${projectAt(path)}/export`)}>Export everything</ExportButton>
+        </div>
+        {importing && <Suspense><ItemImport onClose={() => setImporting(false)} /></Suspense>}
+      </section>
       <section className="mt-10 grid justify-items-start gap-2 border-t pt-6">
         <h2 className="text-base font-medium">Delete project</h2>
         <p className="text-muted-foreground">Deletes every item, sprint and comment in {project.name} for everyone.</p>

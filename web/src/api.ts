@@ -62,10 +62,14 @@ export interface ServerSettings {
   /** Name of the other service people can sign in with. */
   sso: string | null;
   mail: boolean;
+  /** Address that AI apps connect to. */
+  mcp: string;
 }
 
 export interface Member extends User {
   role: Role;
+  /** What they do in the organisation, such as "Developer". */
+  position: string;
 }
 
 export interface OrgSummary {
@@ -77,6 +81,7 @@ export interface OrgSummary {
 
 export interface OrgMember extends User {
   role: OrgRole;
+  position: string;
 }
 
 export interface Org extends OrgSummary {
@@ -93,6 +98,7 @@ export interface Invitation {
   id: string;
   email: string;
   role: OrgRole;
+  position: string;
   invited_by: string;
   expires_at: string;
 }
@@ -412,10 +418,10 @@ export const api = {
   renameOrg: (slug: string, name: string) => request<Org>("PATCH", orgAt(slug), { name }),
   deleteOrg: (slug: string) => request<void>("DELETE", orgAt(slug)),
   changePlan: (slug: string, plan: PlanId) => request<Org>("PUT", `${orgAt(slug)}/plan`, { plan }),
-  changeOrgRole: (slug: string, id: string, role: OrgRole) => request<Org>("PATCH", `${orgAt(slug)}/members/${id}`, { role }),
+  changeOrgMember: (slug: string, id: string, change: { role?: OrgRole; position?: string }) => request<Org>("PATCH", `${orgAt(slug)}/members/${id}`, change),
   removeOrgMember: (slug: string, id: string) => request<void>("DELETE", `${orgAt(slug)}/members/${id}`),
   invitations: (slug: string) => request<Invitation[]>("GET", `${orgAt(slug)}/invitations`),
-  invite: (slug: string, body: { email: string; role: OrgRole }) =>
+  invite: (slug: string, body: { email: string; role: OrgRole; position?: string }) =>
     request<Invitation & { token: string }>("POST", `${orgAt(slug)}/invitations`, body),
   revokeInvitation: (slug: string, id: string) => request<void>("DELETE", `${orgAt(slug)}/invitations/${id}`),
   invitation: (token: string) => request<InvitationPreview>("GET", `/invitations/${encodeURIComponent(token)}`),

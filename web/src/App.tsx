@@ -48,6 +48,9 @@ const packagesPage = later(() => import("./pages/Packages"), "Packages");
 const testsPage = (name: keyof typeof import("./pages/tests")) => later(() => import("./pages/tests"), name);
 const TESTS = { shell: testsPage("TestsShell"), cases: testsPage("Cases"), runs: testsPage("TestRuns"), run: testsPage("TestRunPage") };
 
+const Connect = lazy(() => import("./pages/Connect").then((all) => ({ default: all.Connect })));
+const AiApps = lazy(() => import("./pages/AiApps").then((all) => ({ default: all.AiApps })));
+
 export function App() {
   useLeaveWarning(useIsMutating() > 0);
   const invitation = useMatch("/join/:token")?.params.token;
@@ -90,6 +93,8 @@ export function App() {
       <Route index element={<Home me={me.data} />} />
       <Route path="new" element={<NewOrg me={me.data} />} />
       <Route path="join/:token" element={<Join me={me.data} />} />
+      <Route path="connect" element={<Suspense><Connect me={me.data} /></Suspense>} />
+      <Route path="ai" element={<Suspense><AiApps me={me.data} /></Suspense>} />
       <Route path="o/:org" element={<OrgShell me={me.data} />}>
         <Route index element={<Projects />} />
         <Route path="members" element={<Members />} />

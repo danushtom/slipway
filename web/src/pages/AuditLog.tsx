@@ -2,6 +2,7 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { orgApi } from "../orgApi";
 import type { AuditEntry } from "../orgApi";
 import { formatMoment } from "../dates";
+import { ExportButton, download } from "../exporting";
 import { useTitle } from "../hooks";
 import { ListSkeletons, LoadMore } from "../loading";
 import { Empty, ErrorText, PageHead } from "../ui";
@@ -14,12 +15,14 @@ const WHAT: Record<string, string> = {
   "member.uninvited": "took back an invitation",
   "member.joined": "joined as",
   "member.role": "changed the role of",
+  "member.position": "changed the position of",
   "member.removed": "removed",
   "project.created": "created the project",
   "project.deleted": "deleted the project",
   "project.access": "gave access to",
   "project.removed": "removed",
-  "project.imported": "imported",
+  "project.imported": "imported items:",
+  "project.exported": "took out everything from",
   "repo.created": "created the repository",
   "repo.changed": "changed settings of the repository",
   "repo.deleted": "deleted the repository",
@@ -50,7 +53,7 @@ export function AuditLog() {
   const entries = query.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <>
-      <PageHead title="Audit log" />
+      <PageHead title="Audit log"><ExportButton onExport={() => download(`/orgs/${org.slug}/audit/export`)} /></PageHead>
       <p className="mb-4 text-muted-foreground">Who changed people, access and settings. Entries are kept for two years and can't be changed.</p>
       {query.isPending && <ListSkeletons />}
       {query.isError && !query.data && <ErrorText>{query.error.message}</ErrorText>}

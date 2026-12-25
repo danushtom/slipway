@@ -21,7 +21,10 @@ use slipway::{
     mail, runs,
 };
 use std::{sync::Arc, time::Duration};
-use tower::ServiceExt;
+use tower::{Layer, ServiceExt};
+
+#[path = "api/ai.rs"]
+mod ai;
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -101,6 +104,18 @@ impl Client {
             .body(Body::from(body))
             .unwrap();
         self.app.clone().oneshot(request).await.unwrap()
+    }
+
+    /// Sends JSON and returns the answer as text.
+    async fn raw_json(&self, path: &str, body: &Value) -> String {
+        let request = Request::post(format!("/api{path}"))
+            .header(header::COOKIE, self.cookie.clone().unwrap_or_default())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        let response = self.app.clone().oneshot(request).await.unwrap();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        String::from_utf8(bytes.to_vec()).unwrap()
     }
 
     async fn attach(&self, number: i64, name: &str, bytes: &[u8]) -> (StatusCode, Value) {
@@ -1326,9 +1341,27 @@ async fn organisations_cannot_reach_each_other() {
             (Method::GET, "/orgs/acme/audit".into(), None),
             (
                 Method::POST,
-                format!("{project}/import"),
+                format!("{project}/items/batch"),
                 Some(json!({ "items": [] })),
             ),
+            (
+                Method::POST,
+                format!("{project}/tests/batch"),
+                Some(json!({ "cases": [] })),
+            ),
+            (Method::GET, format!("{project}/items/export"), None),
+            (
+                Method::POST,
+                format!("{project}/search/export"),
+                Some(json!({ "definition": {}, "today": "2026-01-01" })),
+            ),
+            (Method::GET, format!("{project}/sprints/export"), None),
+            (Method::GET, format!("{project}/tests/export"), None),
+            (Method::GET, format!("{project}/test-runs/1/export"), None),
+            (Method::GET, format!("{project}/pages/export"), None),
+            (Method::GET, format!("{project}/export"), None),
+            (Method::GET, "/orgs/acme/audit/export".into(), None),
+            (Method::GET, "/orgs/acme/members/export".into(), None),
             (Method::GET, format!("{project}/hooks"), None),
             (
                 Method::POST,
@@ -4194,19 +4227,19 @@ async fn importing_items() {
         let base = "/orgs/acme/projects/WEB";
         let bob_id = bob.id().await;
         ada.post(&format!("{base}/members"), json!({ "user_id": bob_id, "role": "member" })).await;
-        let import = format!("{base}/import");
+        let import = format!("{base}/items/batch");
         let item = |source: &str, change: Value| {
             let mut item = json!({ "source": source, "type": "story", "title": source, "state": "todo" });
             item.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
             item
         };
-        let first = json!({ "items": [item("jira:A-1", json!({
+        let first = json!({ "quiet": true, "items": [item("jira:A-1", json!({
             "type": "epic", "state": "done", "created_at": "2024-03-01T10:00:00Z", "assignee_id": bob_id, "points": 5, "tags": ["old"],
             "comments": [{ "author": "Kim", "at": "2024-03-02T10:00:00Z", "body": "Hi" }, { "author": "", "body": " " }],
         }))] });
-        assert_eq!(bob.post(&import, first.clone()).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(bob.post(&import, first.clone()).await.0, StatusCode::BAD_REQUEST);
         let (status, done) = ada.post(&import, first).await;
-        assert_eq!((status, &done), (StatusCode::OK, &json!([{ "source": "jira:A-1", "number": 1, "existed": false }])));
+        assert_eq!((status, &done), (StatusCode::OK, &json!([{ "number": 1, "outcome": "created", "changes": [] }])));
         let (_, epic) = ada.get(&format!("{base}/items/1")).await;
         assert_eq!((&epic["state"], &epic["created_at"]), (&json!("done"), &json!("2024-03-01T10:00:00Z")));
         let comments = ada.page(&format!("{base}/items/1/comments")).await;
@@ -4218,16 +4251,326 @@ async fn importing_items() {
         for wrong in [json!({ "state": "nope" }), json!({ "title": "" }), json!({ "parent": 99 }), json!({ "type": "epic", "parent": 1 })] {
             let batch = json!({ "items": [item("jira:A-2", json!({})), item("jira:A-3", wrong)] });
             let (status, error) = ada.post(&import, batch).await;
-            assert!(status.is_client_error(), "{error}");
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(error["error"].as_str().unwrap().starts_with("jira:A-3: "), "{error}");
         }
         assert_eq!(ada.page(&format!("{base}/items")).await.len(), 1);
         // Doing it again brings only what is missing.
         let batch = json!({ "items": [item("jira:A-1", json!({ "title": "Changed" })), item("jira:A-2", json!({ "parent": 1 })), item("jira:A-2", json!({}))] });
         let (_, done) = ada.post(&import, batch).await;
-        let existed: Vec<_> = done.as_array().unwrap().iter().map(|d| d["existed"].as_bool().unwrap()).collect();
-        assert_eq!(existed, [true, false, true]);
+        let outcomes: Vec<_> = done.as_array().unwrap().iter().map(|d| (d["outcome"].as_str().unwrap(), d["number"].as_i64().unwrap())).collect();
+        assert_eq!(outcomes, [("known", 1), ("created", 2), ("known", 2)]);
         assert_eq!(ada.get(&format!("{base}/items/1")).await.1["title"], "jira:A-1");
         assert_eq!(ada.page(&format!("{base}/items?parent=1")).await.len(), 1);
+        // Unless it is asked to bring the ones that are here up to date.
+        let batch = json!({ "update_known": true, "items": [{ "source": "jira:A-1", "title": "Changed" }] });
+        assert_eq!(ada.post(&import, batch).await.1[0]["outcome"], "changed");
+        assert_eq!(ada.get(&format!("{base}/items/1")).await.1["title"], "Changed");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn people_have_positions() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let (bob, cat) = (guest.sign_up("Bob").await, guest.sign_up("Cat").await);
+        ada.bring_in(&cat, "acme", "member").await;
+        // It can come with the invitation.
+        let body = json!({ "email": "bob@example.com", "role": "member", "position": " DevOps " });
+        let (_, invitation) = ada.post("/orgs/acme/invitations", body).await;
+        assert_eq!(
+            ada.get("/orgs/acme/invitations").await.1[0]["position"],
+            "DevOps"
+        );
+        let accept = format!(
+            "/invitations/{}/accept",
+            invitation["token"].as_str().unwrap()
+        );
+        assert_eq!(bob.post(&accept, json!({})).await.0, StatusCode::OK);
+        let position = async |name: &str| {
+            let (_, org) = ada.get("/orgs/acme").await;
+            let member = org["members"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["name"] == name)
+                .unwrap()
+                .clone();
+            member["position"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(position("Bob").await, "DevOps");
+        assert_eq!(position("Ada").await, "");
+
+        // People say what they are themselves, and admins for everyone.
+        let at = |id: &str| format!("/orgs/acme/members/{id}");
+        let (bobs, cats) = (at(&bob.id().await), at(&cat.id().await));
+        assert_eq!(
+            bob.patch(&bobs, json!({ "position": "Developer" })).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            bob.patch(&cats, json!({ "position": "Intern" })).await.0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            bob.patch(&bobs, json!({ "role": "admin", "position": "Boss" }))
+                .await
+                .0,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            ada.patch(&cats, json!({ "position": "Tester" })).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            ada.patch(&cats, json!({ "position": "x".repeat(61) }))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        // A new role leaves it alone, and emptying it works more than once.
+        assert_eq!(
+            ada.patch(&cats, json!({ "role": "admin" })).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            (position("Bob").await, position("Cat").await),
+            ("Developer".into(), "Tester".into())
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                cat.patch(&cats, json!({ "position": "" })).await.0,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(position("Cat").await, "");
+        ada.post(
+            "/orgs/acme/projects/WEB/members",
+            json!({ "user_id": bob.id().await, "role": "member" }),
+        )
+        .await;
+        let (_, project) = bob.get("/orgs/acme/projects/WEB").await;
+        assert_eq!(project["members"][1]["position"], "Developer");
+        assert_eq!(
+            ada.table("/orgs/acme/members/export").await.1[1][..3],
+            ["Bob", "bob@example.com", "Developer"]
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn many_items_at_once() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let (bob, viewer) = (guest.sign_up("Bob").await, guest.sign_up("Vic").await);
+        ada.bring_in(&bob, "acme", "member").await;
+        ada.bring_in(&viewer, "acme", "member").await;
+        let base = "/orgs/acme/projects/WEB";
+        let bob_id = bob.id().await;
+        ada.post(&format!("{base}/members"), json!({ "user_id": bob_id, "role": "member" })).await;
+        ada.post(&format!("{base}/members"), json!({ "user_id": viewer.id().await, "role": "viewer" })).await;
+        let batch = format!("{base}/items/batch");
+        let outcomes = |done: &Value| -> Vec<String> {
+            done.as_array().unwrap().iter().map(|d| d["outcome"].as_str().unwrap().to_owned()).collect()
+        };
+
+        // A preview says what is wrong with each, and leaves everything as it was.
+        let tree = json!([
+            { "type": "epic", "title": "Pay" },
+            { "type": "story", "title": "By card", "parent_at": 0, "assignee_id": bob_id },
+            { "type": "task", "title": "Form", "parent_at": 1 },
+        ]);
+        assert_eq!(viewer.post(&batch, json!({ "items": tree })).await.0, StatusCode::FORBIDDEN);
+        let (_, seen) = bob.post(&batch, json!({ "preview": true, "items": tree })).await;
+        assert_eq!(outcomes(&seen), ["created"; 3]);
+        assert_eq!((&seen[0]["number"], ada.order("").await.len()), (&Value::Null, 0));
+
+        // The tree is made as it is described, with numbers in order and none wasted.
+        let (status, done) = ada.post(&batch, json!({ "items": tree })).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+        let numbers: Vec<i64> = done.as_array().unwrap().iter().map(|d| d["number"].as_i64().unwrap()).collect();
+        assert_eq!((numbers, ada.order("").await), (vec![1, 2, 3], vec![1, 2, 3]));
+        assert_eq!(ada.get(&format!("{base}/items/3")).await.1["parent"], 2);
+        assert_eq!(bob.unread().await, ["assigned 2"]);
+
+        // Changing: only what is different counts, and it goes into the history.
+        let change = json!([
+            { "number": 1, "title": "Pay", "points": null },
+            { "number": 2, "state": "done", "tags": ["Web"], "parent": 1 },
+            { "number": 99, "title": "x" },
+            { "number": 3, "priority": 9, "label": "Row 5" },
+            { "number": 3, "title": "Twice" },
+            { "type": "task", "title": "Lost", "parent_at": 2 },
+        ]);
+        let (_, seen) = bob.post(&batch, json!({ "preview": true, "items": change })).await;
+        assert_eq!(outcomes(&seen), ["same", "changed", "wrong", "wrong", "wrong", "wrong"]);
+        assert_eq!(seen[1]["changes"], json!([
+            { "field": "state", "from": "To do", "to": "Done" }, { "field": "tags", "from": null, "to": "web" },
+        ]));
+        let (status, error) = bob.post(&batch, json!({ "items": change })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error["error"].as_str().unwrap().contains("Row 5: Priority must be from 1 to 4."), "{error}");
+        assert_eq!(ada.get(&format!("{base}/items/2")).await.1["state"], "todo");
+        let quiet = json!({ "quiet": true, "items": [change[0], change[1]] });
+        assert_eq!(outcomes(&bob.post(&batch, quiet).await.1), ["same", "changed"]);
+        let (_, item) = ada.get(&format!("{base}/items/2")).await;
+        assert_eq!((&item["state"], &item["rev"], &item["tags"]), (&json!("done"), &json!(2), &json!(["web"])));
+        assert_eq!(ada.get(&format!("{base}/items/1")).await.1["rev"], 1);
+        assert_eq!(ada.page(&format!("{base}/items/2/activity")).await.len(), 2);
+        assert_eq!(ada.unread().await, Vec::<String>::new());
+        let (_, log) = ada.get("/orgs/acme/audit").await;
+        assert_eq!((&log["items"][0]["action"], &log["items"][0]["target"]), (&json!("project.imported"), &json!("1 changed in WEB")));
+
+        // Together these would put a story under a task, whichever comes first.
+        for order in [[0, 1], [1, 0]] {
+            let both = json!([{ "number": 1, "type": "task" }, { "type": "story", "title": "New", "parent": 1 }]);
+            let items: Vec<&Value> = order.iter().map(|at| &both[*at]).collect();
+            let (status, error) = ada.post(&batch, json!({ "items": items })).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+        }
+        let swap = json!([{ "number": 2, "type": "epic", "parent": null }, { "number": 1, "type": "feature", "parent": 2 }]);
+        let (status, done) = ada.post(&batch, json!({ "items": swap })).await;
+        assert_eq!(status, StatusCode::OK, "{done}");
+        // An old version is not written over.
+        let stale = json!({ "items": [{ "number": 1, "rev": 1, "title": "Old" }] });
+        assert_eq!(ada.post(&batch, stale).await.0, StatusCode::BAD_REQUEST);
+        let old = json!({ "items": [{ "type": "bug", "title": "Old", "created_at": "2020-01-01T00:00:00Z" }] });
+        assert_eq!(bob.post(&batch, old).await.0, StatusCode::BAD_REQUEST);
+    })
+    .await;
+}
+
+impl Client {
+    /// A download, with its name and its bytes. Asks as browsers do, which can have answers
+    /// compressed.
+    async fn save(&self, path: &str) -> (String, Vec<u8>) {
+        let request = Request::get(format!("/api{path}"))
+            .header(header::COOKIE, self.cookie.clone().unwrap_or_default())
+            .header(header::ACCEPT_ENCODING, "gzip");
+        let response = tower_http::decompression::DecompressionLayer::new()
+            .layer(self.app.clone())
+            .oneshot(request.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        let name = response.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (name, bytes.to_vec())
+    }
+
+    async fn table(&self, path: &str) -> (Vec<String>, Vec<Vec<String>>) {
+        let text = String::from_utf8(self.save(path).await.1).unwrap();
+        slipway::sheet::read(&text).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn work_can_be_taken_out_again() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let base = "/orgs/acme/projects/WEB";
+        let ada_id = ada.id().await;
+        let fields = json!({ "rev": 1, "fields": [
+            { "id": "", "name": "Customer", "kind": "text" }, { "id": "", "name": "Title", "kind": "number" },
+            { "id": "", "name": "Size", "kind": "choice", "options": [{ "id": "", "name": "Large" }] },
+        ] });
+        let (status, project) = ada.send(Method::PUT, &format!("{base}/fields"), Some(fields)).await;
+        assert_eq!(status, StatusCode::OK, "{project}");
+        let field = |at: usize| project["fields"][at]["id"].as_str().unwrap().to_owned();
+        let size = project["fields"][2]["options"][0]["id"].clone();
+        let sprint = json!({ "name": "S1", "start": "2026-01-01", "end": "2026-01-14", "goal": "Go" });
+        let (_, sprint) = ada.post(&format!("{base}/sprints"), sprint).await;
+        let epic = ada.item(json!({ "type": "epic", "title": "=HYPERLINK(\"x\")" })).await;
+        let story = ada.item(json!({
+            "type": "story", "title": "A, \"b\"", "description": "- one\n- two", "parent": epic, "points": 2.5, "tags": ["x", "y"],
+            "assignee_id": ada_id, "sprint_id": sprint["id"], "fields": { field(0): "Acme", field(1): -4, field(2): size },
+        })).await;
+
+        let (name, bytes) = ada.save(&format!("{base}/items/export")).await;
+        assert!(name.starts_with("attachment;") && name.contains("WEB%20items%20"), "{name}");
+        // Excel needs the mark, and must not run what somebody typed.
+        assert!(bytes.starts_with("\u{feff}Key,Type,Title".as_bytes()));
+        assert!(String::from_utf8_lossy(&bytes).contains("\"'=HYPERLINK"));
+        let (head, rows) = ada.table(&format!("{base}/items/export")).await;
+        assert_eq!(head[10..15], ["Customer", "Title (own field)", "Size", "Description", "Created (UTC)"]);
+        assert_eq!(rows[0][..3], ["WEB-1", "Epic", "=HYPERLINK(\"x\")"]);
+        assert_eq!(rows[1][..14], [
+            "WEB-2", "Story", "A, \"b\"", "To do", "3", "2.5", "Ada <ada@example.com>", "S1", "WEB-1", "x; y", "Acme", "-4", "Large", "- one\n- two",
+        ]);
+        assert_eq!(ada.table(&format!("{base}/items/export?type=epic")).await.1.len(), 1);
+        let query = json!({
+            "definition": { "conditions": [{ "field": "points", "test": "min", "values": [1] }], "sort": { "field": "title" } },
+            "today": "2026-01-02",
+        });
+        let found = ada.raw_json(&format!("{base}/search/export"), &query).await;
+        assert_eq!(slipway::sheet::read(&found).unwrap().1.len(), 1);
+
+        assert_eq!(ada.table(&format!("{base}/sprints/export")).await.1, [["S1", "2026-01-01", "2026-01-14", "Go", "1", "0", "2.5", "0"]]);
+        assert_eq!(ada.table("/orgs/acme/members/export").await.1, [["Ada", "ada@example.com", "", "Owner", "All (admin)"]]);
+
+        // Test cases: a line for each step, and back in through a batch.
+        let steps = json!([{ "action": "Open", "expected": "It opens" }, { "action": "Close", "expected": "" }]);
+        let cases = json!([{ "title": "Door", "area": "House", "steps": steps, "items": [story] }, { "title": "Bell" }]);
+        let batch = format!("{base}/tests/batch");
+        let (_, seen) = ada.post(&batch, json!({ "preview": true, "cases": cases })).await;
+        assert_eq!((&seen[0]["outcome"], &seen[0]["number"]), (&json!("created"), &Value::Null));
+        let (_, done) = ada.post(&batch, json!({ "cases": cases })).await;
+        assert_eq!((&done[0]["number"], &done[1]["number"]), (&json!(1), &json!(2)));
+        let change = json!({ "cases": [{ "number": 1, "title": "Front door" }, { "number": 2, "title": "Bell" }] });
+        let (_, done) = ada.post(&batch, change).await;
+        assert_eq!((&done[0]["outcome"], &done[1]["outcome"]), (&json!("changed"), &json!("same")));
+        for wrong in [json!([{ "number": 9, "title": "x" }]), json!([{ "area": "x" }]), json!([{ "number": 1 }, { "number": 1 }])] {
+            assert_eq!(ada.post(&batch, json!({ "cases": wrong })).await.0, StatusCode::BAD_REQUEST);
+        }
+        let (_, rows) = ada.table(&format!("{base}/tests/export")).await;
+        assert_eq!(rows, [
+            ["1", "Front door", "House", "WEB-2", "1", "Open", "It opens"], ["", "", "", "", "2", "Close", ""], ["2", "Bell", "", "", "", "", ""],
+        ]);
+        let (_, run) = ada.post(&format!("{base}/test-runs"), json!({ "name": "Release: 1" })).await;
+        let result = format!("{base}/test-runs/1/results/{}", run["results"][0]["case_id"].as_str().unwrap());
+        ada.send(Method::PUT, &result, Some(json!({ "outcome": "failed", "note": "Stuck", "bug": story }))).await;
+        let (_, rows) = ada.table(&format!("{base}/test-runs/1/export")).await;
+        assert!(rows.iter().any(|row| row[3..7] == ["Failed", "Stuck", "WEB-2", "Ada"]), "{rows:?}");
+
+        // Everything in one file, with pages in folders and attached files as they were.
+        let (_, home) = ada.post(&format!("{base}/pages"), json!({ "title": "How/to", "body": "Hi" })).await;
+        ada.post(&format!("{base}/pages"), json!({ "title": "Steps", "body": "1. Go", "parent": home["id"] })).await;
+        ada.post(&format!("{base}/items/{story}/comments"), json!({ "body": "Nice" })).await;
+        let picture: Vec<u8> = (0..700_000_u32).map(|n| (n % 251) as u8).collect();
+        ada.attach(story, "a.bin", &picture).await;
+        ada.attach(story, "a.bin", b"other").await;
+        let (name, bytes) = ada.save(&format!("{base}/export")).await;
+        assert!(name.contains("WEB%20") && name.ends_with(".zip"), "{name}");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let names: Vec<String> = zip.file_names().map(|name| name.unwrap().into_owned()).collect();
+        assert_eq!(names, [
+            "items.csv", "comments.csv", "sprints.csv", "test cases.csv", "test runs/1 Release- 1.csv", "docs/How-to.md", "docs/How-to/Steps.md",
+            "files/WEB-2/a.bin", "files/WEB-2/(2) a.bin",
+        ]);
+        let mut contents = |name: &str| {
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut zip.by_name(name).unwrap(), &mut bytes).unwrap();
+            bytes
+        };
+        assert_eq!(contents("docs/How-to.md"), b"---\ntitle: \"How/to\"\n---\n\nHi");
+        assert_eq!(contents("docs/How-to/Steps.md"), b"1. Go");
+        assert_eq!(contents("files/WEB-2/a.bin"), picture);
+        assert!(String::from_utf8(contents("comments.csv")).unwrap().contains("WEB-2,Ada,"));
+        let (_, rows) = ada.table("/orgs/acme/audit/export").await;
+        assert_eq!(rows[0][1..], ["Ada", "project.exported", "WEB"]);
+
+        // Members can take out what they see, but not everything at once.
+        let bob = guest.sign_up("Bob").await;
+        ada.bring_in(&bob, "acme", "member").await;
+        ada.post(&format!("{base}/members"), json!({ "user_id": bob.id().await, "role": "viewer" })).await;
+        assert_eq!(bob.table(&format!("{base}/items/export")).await.1.len(), 2);
+        assert_eq!(bob.get(&format!("{base}/export")).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(bob.get("/orgs/acme/members/export").await.0, StatusCode::FORBIDDEN);
     })
     .await;
 }

@@ -18,7 +18,7 @@ use super::{Query, accounts::may_sign_up};
 use crate::{
     AppState,
     auth::{digest, new_token, start_session},
-    db::{Op, SESSIONS, TOKENS, USERS},
+    db::{CONNECTIONS, Op, SESSIONS, TOKENS, USERS},
     error::{ApiError, ApiResult, bad},
     models::{SsoState, User},
 };
@@ -283,6 +283,8 @@ async fn person(state: &AppState, claims: Claims, trust_email: bool) -> ApiResul
             set.insert("password_hash", "");
             ops.push(Op::DeleteMany(SESSIONS, doc! { "user_id": user.id }));
             ops.push(Op::DeleteMany(TOKENS, doc! { "user_id": user.id }));
+            // Their tokens are worth nothing without them.
+            ops.push(Op::DeleteMany(CONNECTIONS, doc! { "user_id": user.id }));
         }
         ops.push(Op::UpdateOne(
             USERS,

@@ -108,7 +108,7 @@ const CloseContext = createContext(() => {});
 /** Closes the dialog around this component, with its closing animation. */
 export const useCloseModal = () => useContext(CloseContext);
 
-export function Modal(props: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal(props: { title: string; wide?: boolean; onClose: () => void; children: ReactNode }) {
   const [open, setOpen] = useState(true);
   function close() {
     if (!open) return;
@@ -118,7 +118,7 @@ export function Modal(props: { title: string; onClose: () => void; children: Rea
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent
-        className="max-h-[calc(100dvh-2rem)] overflow-y-auto p-5 sm:max-w-xl" aria-describedby={undefined}
+        className={cn("max-h-[calc(100dvh-2rem)] overflow-y-auto p-5", props.wide ? "sm:max-w-3xl" : "sm:max-w-xl")} aria-describedby={undefined}
         // While a text box shows suggestions, Escape closes those and not the dialog.
         onEscapeKeyDown={(event) => {
           if (event.target instanceof Element && event.target.hasAttribute("aria-activedescendant")) event.preventDefault();

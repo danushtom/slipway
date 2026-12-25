@@ -87,6 +87,7 @@ export function TopBar({ me, org, children }: { me: User; org?: string; children
             </DropdownMenuLabel>
             <DropdownMenuSeparator />
             <DropdownMenuItem onSelect={() => setEditing(true)}>Your profile</DropdownMenuItem>
+            <DropdownMenuItem asChild><Link to="/ai">AI apps</Link></DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setTokens(true)}>Access tokens</DropdownMenuItem>
             <DropdownMenuItem disabled={signOut.isPending} onSelect={() => signOut.mutate()}>Sign out</DropdownMenuItem>
           </DropdownMenuContent>

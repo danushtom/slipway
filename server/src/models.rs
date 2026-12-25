@@ -86,6 +86,9 @@ pub enum OrgRole {
 pub struct OrgMember {
     pub user_id: ObjectId,
     pub role: OrgRole,
+    /// What they do there, such as "Developer". It has no effect on what they may do.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub position: String,
 }
 
 /// A customer. Every project belongs to exactly one, and nothing is shared between them.
@@ -123,6 +126,8 @@ pub struct Invitation {
     pub org_id: ObjectId,
     pub email: String,
     pub role: OrgRole,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub position: String,
     /// Name of whoever sent it.
     pub invited_by: String,
     pub expires_at: DateTime,
@@ -177,6 +182,17 @@ impl Kind {
             Self::Story => "story",
             Self::Bug => "bug",
             Self::Task => "task",
+        }
+    }
+
+    /// For the middle of a sentence.
+    pub fn called(self) -> &'static str {
+        match self {
+            Self::Epic => "an epic",
+            Self::Feature => "a feature",
+            Self::Story => "a story",
+            Self::Bug => "a bug",
+            Self::Task => "a task",
         }
     }
 }
@@ -935,6 +951,67 @@ pub struct MailToken {
     /// Where it was sent. Worth nothing once they have another address.
     pub email: String,
     pub purpose: Purpose,
+    pub expires_at: DateTime,
+}
+
+/// An AI app that announced itself.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppClient {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub name: String,
+    /// Where people can be sent back to.
+    pub redirect_uris: Vec<String>,
+    pub created_at: DateTime,
+    /// Until someone connects it, it is forgotten after a while.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<DateTime>,
+}
+
+/// Someone's yes to an app, which the app then turns into tokens.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppCode {
+    /// SHA-256 of the code.
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub user_id: ObjectId,
+    pub client_id: String,
+    pub client_name: String,
+    pub redirect_uri: String,
+    /// The app has to know what this is the hash of.
+    pub challenge: String,
+    pub can_write: bool,
+    /// The connection that comes of it.
+    pub connection_id: ObjectId,
+    pub used: bool,
+    pub expires_at: DateTime,
+}
+
+/// An AI app that acts for someone.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Connection {
+    #[serde(rename = "_id")]
+    pub id: ObjectId,
+    pub user_id: ObjectId,
+    pub client_id: String,
+    pub name: String,
+    /// Without this it can only read.
+    pub can_write: bool,
+    pub created_at: DateTime,
+    pub last_used_at: Option<DateTime>,
+    /// Moves on for as long as the app is in use.
+    pub expires_at: DateTime,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ConnectionToken {
+    /// SHA-256 of the token.
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub connection_id: ObjectId,
+    /// Whether it only gets new tokens, or is the one to work with.
+    pub renews: bool,
+    pub used_at: Option<DateTime>,
     pub expires_at: DateTime,
 }
 

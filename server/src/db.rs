@@ -19,10 +19,11 @@ use crate::{
     git::Git,
     live::Event,
     models::{
-        AccessToken, Activity, Attachment, Comment, Dashboard, Delivery, Environment, Hook,
-        Invitation, Kept, MailToken, Notification, Org, Package, PageVersion, Photo, Project, Pull,
-        PullComment, Repo, Run, RunJob, Runner, SavedQuery, Secret, Session, Sprint, SsoState,
-        TestCase, TestRun, User, WikiPage, WorkItem,
+        AccessToken, Activity, AppClient, AppCode, Attachment, Comment, Connection,
+        ConnectionToken, Dashboard, Delivery, Environment, Hook, Invitation, Kept, MailToken,
+        Notification, Org, Package, PageVersion, Photo, Project, Pull, PullComment, Repo, Run,
+        RunJob, Runner, SavedQuery, Secret, Session, Sprint, SsoState, TestCase, TestRun, User,
+        WikiPage, WorkItem,
     },
     store::give_back,
 };
@@ -56,6 +57,9 @@ pub const HOOKS: &str = "hooks";
 pub const DELIVERIES: &str = "deliveries";
 pub const TOKENS: &str = "tokens";
 pub const MAIL_TOKENS: &str = "mail_tokens";
+pub const APP_CLIENTS: &str = "app_clients";
+pub const CONNECTIONS: &str = "connections";
+pub const CONNECTION_TOKENS: &str = "connection_tokens";
 pub const PAGES: &str = "pages";
 pub const PAGE_VERSIONS: &str = "page_versions";
 pub const TEST_CASES: &str = "test_cases";
@@ -179,6 +183,18 @@ impl Db {
     }
     pub fn mail_tokens(&self) -> Collection<MailToken> {
         self.db.collection(MAIL_TOKENS)
+    }
+    pub fn app_clients(&self) -> Collection<AppClient> {
+        self.db.collection(APP_CLIENTS)
+    }
+    pub fn app_codes(&self) -> Collection<AppCode> {
+        self.db.collection("app_codes")
+    }
+    pub fn connections(&self) -> Collection<Connection> {
+        self.db.collection(CONNECTIONS)
+    }
+    pub fn connection_tokens(&self) -> Collection<ConnectionToken> {
+        self.db.collection(CONNECTION_TOKENS)
     }
     pub fn sso_states(&self) -> Collection<SsoState> {
         self.db.collection("sso_states")
@@ -389,6 +405,15 @@ impl Db {
         self.sso_states()
             .create_index(expire_after(doc! { "expires_at": 1 }, Duration::ZERO))
             .await?;
+        let expires = || expire_after(doc! { "expires_at": 1 }, Duration::ZERO);
+        self.app_clients().create_index(expires()).await?;
+        self.app_codes().create_index(expires()).await?;
+        self.connections()
+            .create_indexes([expires(), plain(doc! { "user_id": 1 })])
+            .await?;
+        self.connection_tokens()
+            .create_indexes([expires(), plain(doc! { "connection_id": 1 })])
+            .await?;
         self.users()
             .create_index(
                 IndexModel::builder()
@@ -515,8 +540,11 @@ impl Db {
         self.count_up(format!("{project_id}:runs").into()).await
     }
 
-    pub async fn next_test(&self, project_id: ObjectId) -> ApiResult<i64> {
-        self.count_up(format!("{project_id}:tests").into()).await
+    /// As `next_numbers`, for test cases.
+    pub async fn next_tests(&self, project_id: ObjectId, count: usize) -> ApiResult<i64> {
+        let count = count as i64;
+        let counter = format!("{project_id}:tests").into();
+        Ok(self.count_by(counter, count).await? - count + 1)
     }
 
     pub async fn next_test_run(&self, project_id: ObjectId) -> ApiResult<i64> {
@@ -524,15 +552,21 @@ impl Db {
             .await
     }
 
-    /// Hands out the next work item number. The increment is atomic, so numbers never repeat.
-    pub async fn next_number(&self, project_id: ObjectId) -> ApiResult<i64> {
-        self.count_up(project_id.into()).await
+    /// Hands out as many work item numbers as asked for, in a row, and returns the first. The
+    /// increment is atomic, so numbers never repeat.
+    pub async fn next_numbers(&self, project_id: ObjectId, count: usize) -> ApiResult<i64> {
+        let count = count as i64;
+        Ok(self.count_by(project_id.into(), count).await? - count + 1)
     }
 
     async fn count_up(&self, counter: Bson) -> ApiResult<i64> {
+        self.count_by(counter, 1).await
+    }
+
+    async fn count_by(&self, counter: Bson, by: i64) -> ApiResult<i64> {
         self.db
             .collection::<Document>("counters")
-            .find_one_and_update(doc! { "_id": counter }, doc! { "$inc": { "last": 1_i64 } })
+            .find_one_and_update(doc! { "_id": counter }, doc! { "$inc": { "last": by } })
             .upsert(true)
             .return_document(ReturnDocument::After)
             .await?

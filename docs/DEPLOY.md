@@ -81,7 +81,7 @@ service from then on. New people still need an invitation where sign-up is not o
 | Name | Default | Purpose |
 |---|---|---|
 | `SLIPWAY_ADDR` | `127.0.0.1:4000` | Address to listen on |
-| `SLIPWAY_URL` | from the above | Address people use, for links and single sign-on |
+| `SLIPWAY_URL` | from the above | Address people use, for links, single sign-on and [AI apps](AI.md) |
 | `SLIPWAY_MONGO_URI` | `mongodb://127.0.0.1:27017` | MongoDB, version 8, as a replica set |
 | `SLIPWAY_DB` | `slipway` | Database name |
 | `SLIPWAY_DATA_DIR` | `data` | Folder for repositories and the key for secrets |
@@ -95,7 +95,7 @@ service from then on. New people still need an invitation where sign-up is not o
 | `SLIPWAY_RATE_LIMIT` | `10000` | Requests one person may make in 15 minutes |
 | `SLIPWAY_SMTP_URL`, `SLIPWAY_MAIL_FROM` | | How to send email, and from whom |
 | `SLIPWAY_SSO_NAME`, `_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_TRUST_EMAIL` | | Single sign-on |
-| `SLIPWAY_PRIVATE_HOOKS` | `false` | `true` lets webhooks call addresses in the server's own network |
+| `SLIPWAY_PRIVATE_HOOKS` | `false` | `true` lets webhooks call addresses in the server's own network, and AI apps describe themselves there |
 
 The compose file sets the first ones itself and closes sign-up and plan changes.
 
@@ -105,6 +105,7 @@ The compose file sets the first ones itself and closes sign-up and plan changes.
   and repositories are in its folder.
 - Attached files, artifacts and packages are in the database and repositories in the data
   volume. Both count towards an organisation's plan. Files are not scanned for viruses.
+- AI apps connect at `/mcp` and look for `/.well-known/oauth-…`, so a proxy has to pass on both.
 - Artifacts are deleted after 30 days, logs of pipelines after 180 and entries of the audit
   log after two years.
 - With another proxy than Caddy, pass on the `Host` header, add `X-Forwarded-For`, and don't

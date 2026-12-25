@@ -33,14 +33,15 @@ const jonas = await signUp("Jonas Lind", "jonas@example.com");
 const post = async (path, body, as = maya) => (await call(as.cookie, "POST", path, body)).data;
 
 // Two organisations: Maya owns one and is a plain member of the other.
-const join = async (owner, guest, slug, role) => {
-  const { token } = await post(`/orgs/${slug}/invitations`, { email: guest.data.email, role }, owner);
+const join = async (owner, guest, slug, role, position) => {
+  const { token } = await post(`/orgs/${slug}/invitations`, { email: guest.data.email, role, position }, owner);
   await post(`/invitations/${token}/accept`, {}, guest);
 };
 await post("/orgs", { name: "Harbour Works", slug: "harbour-works" });
-await join(maya, jonas, "harbour-works", "member");
+await join(maya, jonas, "harbour-works", "member", "Backend developer");
+await call(maya.cookie, "PATCH", `/orgs/harbour-works/members/${maya.data.id}`, { position: "Product owner" });
 await post("/orgs", { name: "North Pier Club", slug: "north-pier" }, jonas);
-await join(jonas, maya, "north-pier", "member");
+await join(jonas, maya, "north-pier", "member", "Volunteer");
 await post("/orgs/north-pier/projects", { key: "REGA", name: "Summer regatta" }, jonas);
 await post("/orgs/north-pier/projects", { key: "COMM", name: "Committee only" }, jonas);
 await post("/orgs/north-pier/projects/REGA/members", { user_id: maya.data.id, role: "viewer" }, jonas);

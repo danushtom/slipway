@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownIcon, ArrowUpIcon, BookOpenIcon, ChevronRightIcon, EllipsisIcon, FileTextIcon, HistoryIcon, PencilIcon, PlusIcon } from "lucide-react";
-import { useState } from "react";
+import { ArrowDownIcon, ArrowUpIcon, BookOpenIcon, ChevronRightIcon, DownloadIcon, EllipsisIcon, FileTextIcon, FileUpIcon, HistoryIcon, PencilIcon, PlusIcon } from "lucide-react";
+import { Suspense, lazy, useState } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { Link, NavLink, useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
@@ -8,11 +8,12 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { ApiError } from "../../api";
+import { ApiError, projectAt } from "../../api";
 import { useProject } from "../../data";
 import { formatAgo, formatMoment } from "../../dates";
 import { above, docs, treeOf } from "../../docs";
 import type { Leaf, Twig, WikiPage } from "../../docs";
+import { TransferMenu, download } from "../../exporting";
 import { useDebounced, useLeaveWarning, useTitle } from "../../hooks";
 import { LineSkeletons, PanelSkeleton } from "../../loading";
 import { Markdown } from "../../Markdown";
@@ -21,6 +22,8 @@ import { mentionedIn } from "../../mentions";
 import { changeNow } from "../../pending";
 import { SearchSelect } from "../../SearchSelect";
 import { ConfirmButton, Empty, ErrorText, Field, Modal, useCloseModal } from "../../ui";
+
+const PageImport = lazy(() => import("../../imports").then((all) => ({ default: all.PageImport })));
 
 const useBase = () => `/o/${useProject().path.replace("/", "/p/")}/docs`;
 
@@ -52,6 +55,7 @@ export function Docs() {
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState<{ parent: string | null } | null>(null);
+  const [importing, setImporting] = useState(false);
   const q = useDebounced(search.trim());
   const pages = useQuery({ queryKey: ["pages", path], queryFn: () => docs.list(path) });
   const found = useQuery({ queryKey: ["pages", path, "search", q], queryFn: () => docs.search(path, q), enabled: q !== "" });
@@ -59,7 +63,9 @@ export function Docs() {
   useTitle("Docs", project.name);
   if (pages.isPending) return <PanelSkeleton />;
   if (!pages.data) return <ErrorText>{pages.error.message}</ErrorText>;
-  const dialog = creating && <Modal title="New page" onClose={() => setCreating(null)}><NewPageForm pages={pages.data} parent={creating.parent} /></Modal>;
+  const dialog = importing
+    ? <Suspense><PageImport pages={pages.data} onClose={() => setImporting(false)} /></Suspense>
+    : creating && <Modal title="New page" onClose={() => setCreating(null)}><NewPageForm pages={pages.data} parent={creating.parent} /></Modal>;
   if (pages.data.length === 0) {
     return (
       <div className="text-sm">
@@ -67,7 +73,7 @@ export function Docs() {
           <span className="grid justify-items-center gap-3">
             <BookOpenIcon className="size-8 text-muted-foreground/60" />
             Write down how things work, where the whole project can find it.
-            {canEdit && <Button onClick={() => setCreating({ parent: null })}>Write the first page</Button>}
+            {canEdit && <span className="flex flex-wrap justify-center gap-2"><Button onClick={() => setCreating({ parent: null })}>Write the first page</Button><Button variant="outline" onClick={() => setImporting(true)}><FileUpIcon /> Import Markdown files</Button></span>}
           </span>
         </Empty>
         {dialog}
@@ -80,6 +86,10 @@ export function Docs() {
       <nav aria-label="Pages" className="space-y-3 lg:sticky lg:top-0">
         <div className="flex gap-2">
           <Input type="search" aria-label="Search pages" placeholder="Search pages" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <TransferMenu>
+            {canEdit && <DropdownMenuItem onSelect={() => setImporting(true)}><FileUpIcon /> Import Markdown files</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => download(`${projectAt(path)}/pages/export`)}><DownloadIcon /> Export as Markdown</DropdownMenuItem>
+          </TransferMenu>
           {canEdit && <Button size="icon" aria-label="New page" onClick={() => setCreating({ parent: null })}><PlusIcon /></Button>}
         </div>
         {q ? (

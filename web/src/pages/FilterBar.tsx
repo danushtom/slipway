@@ -1,12 +1,18 @@
-import { useEffect, useState } from "react";
+import { DownloadIcon, FileUpIcon } from "lucide-react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import { projectAt, query } from "../api";
 import type { Filters } from "../api";
 import { useProject } from "../data";
+import { TransferMenu, download } from "../exporting";
 import { isPending } from "../pending";
 import { SearchSelect, kindOptions, memberOptions, sprintOptions } from "../SearchSelect";
+
+const ItemImport = lazy(() => import("../imports").then((all) => ({ default: all.ItemImport })));
 
 const NAMES = ["q", "type", "assignee", "sprint"] as const;
 
@@ -45,6 +51,21 @@ export function ItemLink(props: { number: number; className: string; children: R
   );
 }
 
+function ItemTransfer({ filters }: { filters: Filters }) {
+  const { path, canEdit } = useProject();
+  const [importing, setImporting] = useState(false);
+  const some = Object.keys(filters).length > 0;
+  return (
+    <>
+      <TransferMenu>
+        {canEdit && <DropdownMenuItem onSelect={() => setImporting(true)}><FileUpIcon /> Import from a file</DropdownMenuItem>}
+        <DropdownMenuItem onSelect={() => download(`${projectAt(path)}/items/export${query(filters)}`)}><DownloadIcon /> {some ? "Export these items" : "Export all items"}</DropdownMenuItem>
+      </TransferMenu>
+      {importing && <Suspense><ItemImport onClose={() => setImporting(false)} /></Suspense>}
+    </>
+  );
+}
+
 export function FilterBar() {
   const { project, sprints, canEdit, newItem } = useProject();
   const { filters, set, active } = useFilters();
@@ -74,9 +95,9 @@ export function FilterBar() {
       {active && (
         <Button variant="ghost" onClick={() => { setSearch(""); set({ q: "", type: "", assignee: "", sprint: "" }); }}>Clear filters</Button>
       )}
+      <div className="ml-auto"><ItemTransfer filters={filters} /></div>
       {canEdit && (
         <Button
-          className="ml-auto"
           onClick={() => newItem({ sprint_id: filters.sprint && filters.sprint !== "none" ? filters.sprint : null })}
         >
           New item

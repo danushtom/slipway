@@ -1,18 +1,20 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BanIcon, CircleCheckIcon, CircleDashedIcon, CircleSlashIcon, CircleXIcon, ClipboardCheckIcon, PlayIcon, PlusIcon, XIcon } from "lucide-react";
+import { BanIcon, CircleCheckIcon, CircleDashedIcon, CircleSlashIcon, CircleXIcon, ClipboardCheckIcon, DownloadIcon, FileUpIcon, PlayIcon, PlusIcon, XIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, Outlet, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { api } from "../../api";
+import { api, projectAt } from "../../api";
 import { refreshLists, useProject } from "../../data";
 import { formatAgo, formatMoment } from "../../dates";
+import { ExportButton, TransferMenu, download } from "../../exporting";
 import { useDebounced, useTitle } from "../../hooks";
 import { ListSkeletons, LoadMore } from "../../loading";
 import { MultiSelect } from "../../MultiSelect";
@@ -23,6 +25,8 @@ import { bugText, tallyOf, testing } from "../../testing";
 import type { CaseInput, Outcome, TestCase, TestResult, TestRun, TestRunDetail, TestStep } from "../../testing";
 import { ConfirmButton, Empty, ErrorText, Field, Modal, itemName, useCloseModal } from "../../ui";
 import { ItemLink } from "../FilterBar";
+
+const CaseImport = lazy(() => import("../../imports").then((all) => ({ default: all.CaseImport })));
 
 const OUTCOMES: { id: Outcome; label: string; icon: LucideIcon; color: string; bar: string }[] = [
   { id: "passed", label: "Passed", icon: CircleCheckIcon, color: "text-emerald-600", bar: "bg-emerald-500" },
@@ -55,6 +59,7 @@ export function Cases() {
   const [search, setSearch] = useState("");
   const [area, setArea] = useState("");
   const [editing, setEditing] = useState<TestCase | "new" | null>(null);
+  const [importing, setImporting] = useState(false);
   const q = useDebounced(search.trim());
   const areas = useAreas();
   const query = useInfiniteQuery({ queryKey: ["tests", path, "cases", { q, area }], queryFn: ({ pageParam }) => testing.cases(path, { q, area }, pageParam), ...paged });
@@ -65,8 +70,15 @@ export function Cases() {
       <div className="flex flex-wrap items-center gap-2">
         <Input type="search" className="sm:max-w-xs" aria-label="Search test cases" placeholder="Search test cases" value={search} onChange={(e) => setSearch(e.target.value)} />
         <SearchSelect label="Area" growing value={area} onChange={setArea} options={[{ value: "", label: "All areas" }, ...areas.map((a) => ({ value: a, label: a }))]} />
-        {canEdit && <Button className="ml-auto" onClick={() => setEditing("new")}><PlusIcon /> New test case</Button>}
+        <div className="ml-auto flex gap-2">
+          <TransferMenu>
+            {canEdit && <DropdownMenuItem onSelect={() => setImporting(true)}><FileUpIcon /> Import from a file</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => download(`${projectAt(path)}/tests/export`)}><DownloadIcon /> Export as CSV</DropdownMenuItem>
+          </TransferMenu>
+          {canEdit && <Button onClick={() => setEditing("new")}><PlusIcon /> New test case</Button>}
+        </div>
       </div>
+      {importing && <Suspense><CaseImport onClose={() => setImporting(false)} /></Suspense>}
       {query.isPending && <ListSkeletons />}
       {query.isError && !query.data && <ErrorText>{query.error.message}</ErrorText>}
       {query.data && all.length === 0 && (q || area ? <Empty>No test case matches.</Empty> : (
@@ -275,6 +287,7 @@ export function TestRunPage() {
       <header className="flex flex-wrap items-center gap-4">
         <h1 className="min-w-48 flex-1 text-xl font-semibold break-words">{run.name} {!run.open && <Badge variant="secondary">Closed</Badge>}</h1>
         <div className="w-80 max-w-full"><Tally tally={run.tally} /></div>
+        <ExportButton onExport={() => download(`${projectAt(path)}/test-runs/${number}/export`)} />
         {canEdit && <Button variant="outline" pending={setOpen.isPending} onClick={() => setOpen.mutate(!run.open)}>{run.open ? "Close run" : "Open again"}</Button>}
         {canEdit && <ConfirmButton label="Delete" title={`Delete ${run.name}?`} action="Delete test run" description="All its results are deleted for everyone. This can't be undone." onConfirm={() => remove.mutate()} />}
       </header>

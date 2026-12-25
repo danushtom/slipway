@@ -1,16 +1,18 @@
 mod accounts;
 mod attachments;
 mod audit;
+mod batch;
 mod dashboards;
 mod deploy;
 mod discussion;
 mod events;
+mod export;
 pub mod git_http;
 mod hooks;
-mod import;
 mod invitations;
 mod items;
 mod notifications;
+pub mod oauth;
 mod orgs;
 mod packages;
 mod pages;
@@ -222,12 +224,50 @@ pub fn router() -> Router<AppState> {
             post(hooks::again),
         )
         .route(
-            "/orgs/{org}/projects/{key}/import",
+            "/orgs/{org}/projects/{key}/items/batch",
             // A batch can hold long descriptions and many comments.
-            post(import::import).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+            post(batch::apply).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
         )
+        .route(
+            "/orgs/{org}/projects/{key}/items/export",
+            get(export::items),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/search/export",
+            post(export::found),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/sprints/export",
+            get(export::sprints),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/tests/export",
+            get(export::cases),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/tests/batch",
+            post(tests::batch).layer(DefaultBodyLimit::max(32 * 1024 * 1024)),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/test-runs/{number}/export",
+            get(export::results),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/pages/export",
+            get(export::pages),
+        )
+        .route("/orgs/{org}/projects/{key}/export", get(export::everything))
+        .route("/orgs/{org}/audit/export", get(export::audit))
+        .route("/orgs/{org}/members/export", get(export::members))
         .route("/me/tokens", get(tokens::list).post(tokens::create))
         .route("/me/tokens/{id}", delete(tokens::remove))
+        .route("/me/connections", get(oauth::list))
+        .route("/me/connections/{id}", delete(oauth::remove))
+        .route("/oauth/register", post(oauth::register))
+        .route("/oauth/ask", post(oauth::ask))
+        .route("/oauth/decide", post(oauth::decide))
+        .route("/oauth/token", post(oauth::token))
+        .route("/oauth/revoke", post(oauth::revoke))
         .route(
             "/orgs/{org}/projects/{key}/repos",
             get(repos::list).post(repos::create),
@@ -319,7 +359,7 @@ pub fn router() -> Router<AppState> {
         .route("/orgs/{org}/plan", put(orgs::change_plan))
         .route(
             "/orgs/{org}/members/{user}",
-            patch(orgs::change_role).delete(orgs::remove_member),
+            patch(orgs::change_member).delete(orgs::remove_member),
         )
         .route(
             "/orgs/{org}/invitations",

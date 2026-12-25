@@ -26,6 +26,11 @@ tokio-util = { version = "0.7", features = ["compat", "io"] }
 tower-http = { version = "0.6", features = ["compression-gzip", "decompression-gzip", "fs", "timeout", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+zip = { version = "9.7.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+csv = "1.4.0"
+schemars = "1.2.3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
 
 [dev-dependencies]
 http-body-util = "0.1"

@@ -17,6 +17,8 @@ use crate::{
 };
 
 const ORGS_PER_USER: u32 = 10;
+/// Characters in what someone does.
+pub const MAX_POSITION: usize = 60;
 const NOT_A_MEMBER: ApiError = ApiError::NotFound("That person is not in this organisation.");
 
 #[derive(Serialize)]
@@ -47,6 +49,7 @@ struct OrgMemberView {
     name: String,
     email: String,
     role: OrgRole,
+    position: String,
 }
 
 #[derive(Serialize)]
@@ -68,8 +71,10 @@ pub struct OrgPatch {
 }
 
 #[derive(Deserialize)]
-pub struct RolePatch {
-    role: OrgRole,
+pub struct MemberPatch {
+    role: Option<OrgRole>,
+    /// What they do, such as "Developer".
+    position: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -95,17 +100,18 @@ async fn view(state: &AppState, org: &Org, user: &User) -> ApiResult<Json<OrgVie
         .await?
         .try_collect()
         .await?;
-    let roles: HashMap<ObjectId, OrgRole> =
-        org.members.iter().map(|m| (m.user_id, m.role)).collect();
+    let theirs: HashMap<ObjectId, &OrgMember> =
+        org.members.iter().map(|m| (m.user_id, m)).collect();
     let mut members: Vec<OrgMemberView> = users
         .into_iter()
-        .filter_map(|u| roles.get(&u.id).map(|role| (u, *role)))
-        .map(|(u, role)| OrgMemberView {
+        .filter_map(|u| theirs.get(&u.id).map(|member| (u, *member)))
+        .map(|(u, member)| OrgMemberView {
             id: u.id.to_hex(),
             photo: u.photo_url(),
             name: u.name,
             email: u.email,
-            role,
+            role: member.role,
+            position: member.position.clone(),
         })
         .collect();
     members.sort_by_key(|m| m.name.to_lowercase());
@@ -165,6 +171,7 @@ pub async fn create(
         members: vec![OrgMember {
             user_id: user.id,
             role: OrgRole::Owner,
+            position: String::new(),
         }],
         project_count: 0,
         storage_bytes: 0,
@@ -239,35 +246,60 @@ pub async fn remove(
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn change_role(
+/// Changes what someone may do, which takes an admin, or what they are, which they can also
+/// say themselves.
+pub async fn change_member(
     State(state): State<AppState>,
     CurrentUser(user): CurrentUser,
     Path((slug, member)): Path<(String, String)>,
-    Body(input): Body<RolePatch>,
+    Body(input): Body<MemberPatch>,
 ) -> ApiResult<Json<OrgView>> {
-    let mut org = org_for(&state.db, &user, &slug, OrgRole::Admin).await?;
     let member = object_id(&member, "Member")?;
+    let needed = if input.role.is_none() && member == user.id {
+        OrgRole::Member
+    } else {
+        OrgRole::Admin
+    };
+    let mut org = org_for(&state.db, &user, &slug, needed).await?;
     let current = org.role_of(member).ok_or(NOT_A_MEMBER)?;
-    if (current == OrgRole::Owner || input.role == OrgRole::Owner)
-        && org.role_of(user.id) != Some(OrgRole::Owner)
+    let is_owner = org.role_of(user.id) == Some(OrgRole::Owner);
+    if let Some(role) = input.role
+        && (current == OrgRole::Owner || role == OrgRole::Owner)
+        && !is_owner
     {
         return Err(ApiError::Forbidden(
             "Only an owner can add or change owners.",
         ));
     }
+    let position = input
+        .position
+        .map(|p| text(&p, "Position", 0, MAX_POSITION));
+    let position = position.transpose()?;
     let old = org.members.clone();
     for m in org.members.iter_mut().filter(|m| m.user_id == member) {
-        m.role = input.role;
+        m.role = input.role.unwrap_or(m.role);
+        m.position = position.clone().unwrap_or_else(|| m.position.clone());
     }
     let (filter, update) = replace_members(&org, &old)?;
-    let role = to_bson(&input.role)?;
     let name = person_name(&state.db, member).await?;
-    let target = format!("{name} to {}", role.as_str().unwrap_or_default());
-    let ops = [
+    let mut ops = vec![
         Op::UpdateOne(ORGS, filter, update),
-        audit::note(org.id, &user, "member.role", target),
         live::org_changed(org.id),
     ];
+    if let Some(role) = input.role {
+        let role = to_bson(&role)?;
+        let target = format!("{name} to {}", role.as_str().unwrap_or_default());
+        ops.push(audit::note(org.id, &user, "member.role", target));
+    }
+    if let Some(position) = position {
+        let position = if position.is_empty() {
+            "nothing"
+        } else {
+            &position
+        };
+        let target = format!("{name} to {position}");
+        ops.push(audit::note(org.id, &user, "member.position", target));
+    }
     state.db.write_all(&ops).await?;
     view(&state, &org, &user).await
 }

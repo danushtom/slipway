@@ -154,10 +154,33 @@ pub struct NewItem {
     tags: Vec<String>,
 }
 
+impl TryFrom<ItemPatch> for NewItem {
+    type Error = ApiError;
+
+    /// For batches, where the same shape makes new items and changes others.
+    fn try_from(p: ItemPatch) -> ApiResult<Self> {
+        Ok(Self {
+            kind: p.kind.ok_or_else(|| bad("Type is required."))?,
+            title: p.title.ok_or_else(|| bad("Title is required."))?,
+            description: p.description.unwrap_or_default(),
+            mentions: p.mentions,
+            state: p.state,
+            fields: p.fields,
+            priority: p.priority,
+            points: p.points.flatten(),
+            assignee_id: p.assignee_id.flatten(),
+            parent: p.parent.flatten(),
+            sprint_id: p.sprint_id.flatten(),
+            tags: p.tags.unwrap_or_default(),
+        })
+    }
+}
+
 /// Fields left out stay as they are. For the nullable ones, `null` clears the value.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct ItemPatch {
-    rev: i64,
+    /// The version the change was made to.
+    rev: Option<i64>,
     title: Option<String>,
     description: Option<String>,
     /// Ids of people the new description names as "@Their Name".
@@ -179,6 +202,13 @@ pub struct ItemPatch {
     #[serde(default, deserialize_with = "nullable")]
     sprint_id: Option<Option<String>>,
     tags: Option<Vec<String>>,
+}
+
+impl ItemPatch {
+    /// The parent it asks for, if any.
+    pub fn parent_number(&self) -> Option<i64> {
+        self.parent.flatten()
+    }
 }
 
 /// Tells a field that is `null` (`Some(None)`) apart from one that is absent (`None`).
@@ -274,13 +304,35 @@ pub async fn create(
 ) -> ApiResult<(StatusCode, Json<ItemView>)> {
     let db = &state.db;
     let project = project_for(db, &user, &org, &key, Role::Member).await?;
+    let mut draft = draft(db, &project, &user, input).await?;
+    check_tree(db, project.id, &[Spot::of(&draft.item)])
+        .await
+        .map_err(|(_, error)| error)?;
+    draft.item.rank = ranking::last(db, project.id).await?;
+    // Taken last, so input that fails validation does not leave a gap in the numbers.
+    draft.item.number = db.next_numbers(project.id, 1).await?;
+    let mut ops = insert(db, &project, &user, &draft).await?;
+    ops.push(live::item_changed(project.id, draft.item.number));
+    db.write_all(&ops).await?;
+    Ok((StatusCode::CREATED, Json((&draft.item).into())))
+}
+
+/// An item that is about to be made, and the people its description names.
+pub struct Draft {
+    pub item: WorkItem,
+    mentions: Vec<ObjectId>,
+}
+
+/// Checks everything about a new item but its place in the tree. It gets its number and rank
+/// later.
+pub async fn draft(db: &Db, project: &Project, user: &User, input: NewItem) -> ApiResult<Draft> {
     let now = DateTime::now();
     let start = match &input.state {
         Some(id) => project.state(id)?,
         None => &project.states[0],
     };
     let mut fields = Document::new();
-    set_fields(&project, input.kind, &input.fields, &mut fields)?;
+    set_fields(project, input.kind, &input.fields, &mut fields)?;
     let mut item = WorkItem {
         id: ObjectId::new(),
         project_id: project.id,
@@ -293,13 +345,13 @@ pub async fn create(
         fields,
         priority: priority(input.priority.unwrap_or(3))?,
         points: points(input.points)?,
-        assignee_id: assignee(&project, input.assignee_id.as_deref())?,
+        assignee_id: assignee(project, input.assignee_id.as_deref())?,
         parent: input.parent,
-        sprint_id: sprint(db, &project, input.sprint_id.as_deref())
+        sprint_id: sprint(db, project, input.sprint_id.as_deref())
             .await?
             .map(|(id, _)| id),
         tags: tags(input.tags)?,
-        rank: ranking::last(db, project.id).await?,
+        rank: 0.0,
         rev: 1,
         followers: vec![user.id],
         attachment_count: 0,
@@ -307,10 +359,7 @@ pub async fn create(
         created_at: now,
         updated_at: now,
     };
-    if let Some(parent) = item.parent {
-        check_parent(db, project.id, item.kind, parent).await?;
-    }
-    let assigned = item.assignee_id.filter(|id| *id != user.id);
+    let assigned = item.assignee_id;
     let mentions = mentioned(db, &input.mentions, &item.description).await?;
     // Everyone involved hears what happens next, each once.
     for id in assigned.iter().chain(&mentions) {
@@ -318,27 +367,31 @@ pub async fn create(
             item.followers.push(*id);
         }
     }
-    // Taken last, so input that fails validation does not leave a gap in the numbers.
-    item.number = db.next_number(project.id).await?;
+    Ok(Draft { item, mentions })
+}
+
+/// What to write for a new item, once it has a number and a rank. Only those who follow it
+/// are told about it.
+pub async fn insert(
+    db: &Db,
+    project: &Project,
+    user: &User,
+    Draft { item, mentions }: &Draft,
+) -> ApiResult<Vec<Op>> {
     let mut ops = vec![
-        Op::Insert(ITEMS, to_document(&item)?),
-        Op::Insert(ACTIVITY, to_document(&activity(&item, &user, vec![]))?),
-        live::item_changed(project.id, item.number),
+        Op::Insert(ITEMS, to_document(item)?),
+        Op::Insert(ACTIVITY, to_document(&activity(item, user, vec![]))?),
     ];
-    ops.extend(ledger::record(None, Some(&item)));
-    let named: Vec<ObjectId> = item
-        .followers
-        .iter()
-        .copied()
-        .filter(|id| mentions.contains(id))
-        .collect();
-    ops.extend(tell_named(db, &project, &item, &user, &named).await?);
+    ops.extend(ledger::record(None, Some(item)));
+    let follows = |id: &ObjectId| item.followers.contains(id);
+    let named: Vec<ObjectId> = mentions.iter().copied().filter(follows).collect();
+    ops.extend(tell_named(db, project, item, user, &named).await?);
+    let assigned = item.assignee_id.filter(follows);
     let people = assigned
         .filter(|id| !named.contains(id))
         .map(|id| (id, Reason::Assigned));
-    ops.extend(notify(db, &project, &item, &user, people, None).await?);
-    db.write_all(&ops).await?;
-    Ok((StatusCode::CREATED, Json((&item).into())))
+    ops.extend(notify(db, project, item, user, people, None).await?);
+    Ok(ops)
 }
 
 pub async fn show(
@@ -360,10 +413,44 @@ pub async fn update(
     let db = &state.db;
     let project = project_for(db, &user, &org, &key, Role::Member).await?;
     let old = find(db, project.id, number).await?;
-    if old.rev != input.rev {
+    if input.rev.is_none() {
+        return Err(bad("Send the revision that the change was made to."));
+    }
+    let edit = edit(db, &project, old, input).await?;
+    check_tree(db, project.id, &[edit.spot()])
+        .await
+        .map_err(|(_, error)| error)?;
+    if edit.changes.is_empty() {
+        return detail(db, edit.new, &user).await;
+    }
+    let (new, mut ops) = save(db, &project, &user, edit, false).await?;
+    ops.push(live::item_changed(project.id, number));
+    db.write_all(&ops).await?;
+    detail(db, new, &user).await
+}
+
+/// An item before and after a change that has been checked, but for its place in the tree.
+pub struct Edit {
+    pub old: WorkItem,
+    pub new: WorkItem,
+    pub changes: Vec<Change>,
+    /// People the description names that it did not name before.
+    named: Vec<ObjectId>,
+}
+
+impl Edit {
+    pub fn spot(&self) -> Spot {
+        Spot {
+            retyped: self.new.kind != self.old.kind,
+            ..Spot::of(&self.new)
+        }
+    }
+}
+
+pub async fn edit(db: &Db, project: &Project, old: WorkItem, input: ItemPatch) -> ApiResult<Edit> {
+    if input.rev.is_some_and(|rev| rev != old.rev) {
         return Err(crate::db::stale());
     }
-
     let mut new = old.clone();
     let mut changes = Changes::default();
     if let Some(value) = input.title {
@@ -390,9 +477,9 @@ pub async fn update(
         );
     }
     if let Some(value) = input.state {
-        change_state(&project, &mut new, &value, &mut changes)?;
+        change_state(project, &mut new, &value, &mut changes)?;
     }
-    for change in set_fields(&project, new.kind, &input.fields, &mut new.fields)? {
+    for change in set_fields(project, new.kind, &input.fields, &mut new.fields)? {
         changes.add(&change.field, change.from, change.to);
     }
     if let Some(value) = input.priority {
@@ -412,7 +499,7 @@ pub async fn update(
         );
     }
     if let Some(value) = input.assignee_id {
-        new.assignee_id = assignee(&project, value.as_deref())?;
+        new.assignee_id = assignee(project, value.as_deref())?;
         if new.assignee_id != old.assignee_id {
             let from = user_name(db, old.assignee_id).await?;
             let to = user_name(db, new.assignee_id).await?;
@@ -424,7 +511,7 @@ pub async fn update(
         }
     }
     if let Some(value) = input.sprint_id {
-        let target = sprint(db, &project, value.as_deref()).await?;
+        let target = sprint(db, project, value.as_deref()).await?;
         new.sprint_id = target.as_ref().map(|(id, _)| *id);
         if new.sprint_id != old.sprint_id {
             let from = match old.sprint_id {
@@ -454,20 +541,16 @@ pub async fn update(
         changes.add("tags", label(&old.tags), label(&new.tags));
     }
 
-    if new.parent != old.parent || new.kind != old.kind {
-        if let Some(parent) = new.parent {
-            check_parent(db, project.id, new.kind, parent).await?;
-        }
-        check_children(db, project.id, &new).await?;
-    }
-    if !changes.0.is_empty() {
-        // Someone who was named before has heard about it already.
-        let old_names = mentioned(db, &input.mentions, &old.description).await?;
-        let mut named = mentioned(db, &input.mentions, &new.description).await?;
-        named.retain(|id| !old_names.contains(id));
-        save(db, &project, &old, &mut new, &user, changes.0, &named).await?;
-    }
-    detail(db, new, &user).await
+    // Someone who was named before has heard about it already.
+    let old_names = mentioned(db, &input.mentions, &old.description).await?;
+    let mut named = mentioned(db, &input.mentions, &new.description).await?;
+    named.retain(|id| !old_names.contains(id));
+    Ok(Edit {
+        old,
+        new,
+        changes: changes.0,
+        named,
+    })
 }
 
 /// Moves an item to a column and position on the board, or to a position in the backlog.
@@ -507,10 +590,11 @@ pub async fn reposition(
         ])
         .await?;
     } else {
-        let mut changes = Changes::default();
-        let old = item.clone();
-        change_state(&project, &mut item, &input.state, &mut changes)?;
-        save(db, &project, &old, &mut item, &user, changes.0, &[]).await?;
+        let edit = moved(&project, item, &input.state)?;
+        let mut ops;
+        (item, ops) = save(db, &project, &user, edit, false).await?;
+        ops.push(live::item_changed(project.id, number));
+        db.write_all(&ops).await?;
     }
     Ok(Json((&item).into()))
 }
@@ -629,7 +713,7 @@ async fn detail(db: &Db, item: WorkItem, user: &User) -> ApiResult<Json<ItemDeta
     }))
 }
 
-fn to_filter(project: &Project, filters: &Filters) -> ApiResult<Document> {
+pub fn to_filter(project: &Project, filters: &Filters) -> ApiResult<Document> {
     let mut filter = doc! { "project_id": project.id };
     if let Some(value) = &filters.state {
         filter.insert("state", &project.state(value)?.id);
@@ -781,26 +865,46 @@ pub async fn finish(db: &Db, project: &Project, user: &User, number: i64) -> Api
             "The workflow does not let this item be finished from here.",
         ));
     };
-    let (mut item, mut changes) = (old.clone(), Changes::default());
-    change_state(project, &mut item, &state.id, &mut changes)?;
-    save(db, project, &old, &mut item, user, changes.0, &[]).await
+    let edit = moved(project, old, &state.id)?;
+    let (_, mut ops) = save(db, project, user, edit, false).await?;
+    ops.push(live::item_changed(project.id, number));
+    db.write_all(&ops).await
 }
 
-/// Saves an edited item together with its history entry and everything that follows from the
-/// change, provided nobody saved a newer revision since `old` was read.
-async fn save(
+/// An item on its way to another state.
+fn moved(project: &Project, old: WorkItem, to: &str) -> ApiResult<Edit> {
+    let (mut new, mut changes) = (old.clone(), Changes::default());
+    change_state(project, &mut new, to, &mut changes)?;
+    Ok(Edit {
+        old,
+        new,
+        changes: changes.0,
+        named: vec![],
+    })
+}
+
+/// What to write for an edited item: the item itself, its history entry and everything else
+/// that follows from the change. It only works if nobody saves a newer revision before it.
+/// When `quiet`, nobody is told and nobody starts to follow it.
+pub async fn save(
     db: &Db,
     project: &Project,
-    old: &WorkItem,
-    item: &mut WorkItem,
     user: &User,
-    changes: Vec<Change>,
-    named: &[ObjectId],
-) -> ApiResult<()> {
+    edit: Edit,
+    quiet: bool,
+) -> ApiResult<(WorkItem, Vec<Op>)> {
+    let Edit {
+        old,
+        new: mut item,
+        changes,
+        named,
+    } = edit;
     let mut people = Vec::new();
-    let assigned = item.assignee_id.filter(|id| Some(*id) != old.assignee_id);
+    let assigned = item
+        .assignee_id
+        .filter(|id| !quiet && Some(*id) != old.assignee_id);
     people.extend(assigned.map(|id| (id, Reason::Assigned)));
-    let moved = item.state != old.state;
+    let moved = !quiet && item.state != old.state;
     if moved {
         people.extend(old.followers.iter().map(|id| (*id, Reason::Moved)));
     }
@@ -809,28 +913,27 @@ async fn save(
 
     item.rev += 1;
     item.updated_at = DateTime::now();
-    let mut set = to_document(&*item)?;
+    let mut set = to_document(&item)?;
     // These change without a new revision, so the copy read earlier may be out of date.
     for field in ["_id", "followers", "attachment_count"] {
         set.remove(field);
     }
     let mut update = doc! { "$set": set };
-    let joining: Vec<ObjectId> = assigned.iter().chain(named).copied().collect();
+    let joining: Vec<ObjectId> = assigned.iter().chain(&named).copied().collect();
     if !joining.is_empty() {
         update.insert("$addToSet", doc! { "followers": { "$each": &joining } });
         item.followers.extend(joining);
     }
-    let entry = activity(item, user, changes);
+    let entry = activity(&item, user, changes);
     let mut ops = vec![
         Op::UpdateOne(ITEMS, doc! { "_id": item.id, "rev": old.rev }, update),
         Op::Insert(ACTIVITY, to_document(&entry)?),
-        live::item_changed(project.id, item.number),
     ];
-    ops.extend(ledger::record(Some(old), Some(item)));
-    ops.extend(tell_named(db, project, item, user, named).await?);
+    ops.extend(ledger::record(Some(&old), Some(&item)));
+    ops.extend(tell_named(db, project, &item, user, &named).await?);
     people.retain(|(id, _)| !named.contains(id));
-    ops.extend(notify(db, project, item, user, people, detail).await?);
-    db.write_all(&ops).await
+    ops.extend(notify(db, project, &item, user, people, detail).await?);
+    Ok((item, ops))
 }
 
 /// Notifications for people the description names, with the part around the first name.
@@ -963,31 +1066,95 @@ pub async fn sprint(
         .ok_or_else(|| bad("That sprint does not exist in this project."))
 }
 
-pub async fn check_parent(db: &Db, project_id: ObjectId, kind: Kind, parent: i64) -> ApiResult<()> {
-    let parent = db
-        .items()
-        .find_one(doc! { "project_id": project_id, "number": parent })
-        .await?
-        .ok_or_else(|| bad("The parent item does not exist in this project."))?;
-    if parent.kind.level() >= kind.level() {
-        let (child, parent) = (kind.as_str(), parent.kind.as_str());
-        return Err(bad(format!("A {child} cannot sit under a {parent}.")));
-    }
-    Ok(())
+/// Where an item is to be in the tree.
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub number: i64,
+    pub kind: Kind,
+    pub parent: Option<i64>,
+    /// Whether it is of another type than before, which matters to the items under it.
+    pub retyped: bool,
 }
 
-async fn check_children(db: &Db, project_id: ObjectId, item: &WorkItem) -> ApiResult<()> {
-    let filter = doc! { "project_id": project_id, "parent": item.number };
-    let children: Vec<WorkItem> = db.items().find(filter).await?.try_collect().await?;
-    match children
-        .iter()
-        .find(|c| c.kind.level() <= item.kind.level())
-    {
-        Some(child) => Err(bad(format!(
-            "This item has a {} under it, so it cannot become a {}.",
-            child.kind.as_str(),
-            item.kind.as_str()
-        ))),
-        None => Ok(()),
+impl Spot {
+    pub fn of(item: &WorkItem) -> Self {
+        Self {
+            number: item.number,
+            kind: item.kind,
+            parent: item.parent,
+            retyped: false,
+        }
     }
+}
+
+/// Checks that items fit under their parents and over their children, with all of them where
+/// they are going to be. An error says which one does not fit.
+pub async fn check_tree(
+    db: &Db,
+    project_id: ObjectId,
+    spots: &[Spot],
+) -> Result<(), (usize, ApiError)> {
+    let mut kinds: HashMap<i64, Kind> = spots.iter().map(|s| (s.number, s.kind)).collect();
+    let find = async |filter: Document| -> ApiResult<Vec<WorkItem>> {
+        let few = doc! { "description": 0 };
+        Ok(db
+            .items()
+            .find(filter)
+            .projection(few)
+            .await?
+            .try_collect()
+            .await?)
+    };
+    let others: Vec<i64> = spots.iter().filter_map(|s| s.parent).collect();
+    if !others.is_empty() {
+        let filter = doc! { "project_id": project_id, "number": { "$in": others } };
+        for parent in find(filter).await.map_err(|e| (0, e))? {
+            kinds.entry(parent.number).or_insert(parent.kind);
+        }
+    }
+    for (at, spot) in spots.iter().enumerate() {
+        let Some(parent) = spot.parent else { continue };
+        let Some(parent) = kinds.get(&parent) else {
+            let missing = "The parent item does not exist in this project.";
+            return Err((at, bad(missing)));
+        };
+        if parent.level() >= spot.kind.level() {
+            let reason = format!(
+                "{} can't sit under {}.",
+                spot.kind.called(),
+                parent.called()
+            );
+            // A sentence begins with a capital.
+            return Err((at, bad(reason.replacen('a', "A", 1))));
+        }
+    }
+    let retyped: Vec<i64> = spots
+        .iter()
+        .filter(|s| s.retyped)
+        .map(|s| s.number)
+        .collect();
+    if retyped.is_empty() {
+        return Ok(());
+    }
+    // Those that move along were checked above.
+    let moving: Vec<i64> = spots.iter().map(|s| s.number).collect();
+    let filter = doc! {
+        "project_id": project_id, "parent": { "$in": retyped }, "number": { "$nin": moving },
+    };
+    for child in find(filter).await.map_err(|e| (0, e))? {
+        let over = |spot: &Spot| Some(spot.number) == child.parent;
+        let Some(at) = spots.iter().position(over) else {
+            continue;
+        };
+        if child.kind.level() <= spots[at].kind.level() {
+            let (child, kind) = (child.kind.called(), spots[at].kind.called());
+            return Err((
+                at,
+                bad(format!(
+                    "This item has {child} under it, so it can't become {kind}."
+                )),
+            ));
+        }
+    }
+    Ok(())
 }

@@ -9,7 +9,7 @@ use argon2::{
 };
 use axum::{
     extract::{FromRequestParts, Request},
-    http::{HeaderMap, Method, header, request::Parts},
+    http::{Extensions, HeaderMap, Method, header, request::Parts},
     middleware::Next,
     response::{IntoResponse, Response},
 };
@@ -23,6 +23,7 @@ use crate::{
     error::{ApiError, ApiResult},
     limiter::source,
     models::{Org, OrgRole, Project, Role, Session, User},
+    routes::oauth,
 };
 
 const COOKIE: &str = "slipway_session";
@@ -133,6 +134,69 @@ pub fn session_id(headers: &HeaderMap) -> Option<String> {
         .map(|(_, value)| digest(value))
 }
 
+/// Someone an app acts for. Only the server itself puts this into a request, when it has
+/// checked already who is asking; nothing that comes from outside can.
+#[derive(Clone)]
+pub struct Acting {
+    pub user: User,
+    pub can_write: bool,
+}
+
+/// Whether a request leaves everything as it is. A few questions are too long for an address
+/// and are sent like a change.
+fn only_reads(method: &Method, path: &str) -> bool {
+    let questions = ["/search", "/search/export", "/breakdown"];
+    matches!(*method, Method::GET | Method::HEAD)
+        || (method == Method::POST && questions.iter().any(|end| path.ends_with(end)))
+}
+
+const READS_ONLY: ApiError = ApiError::Forbidden("This access token can only read.");
+
+/// The token a request brings along.
+fn bearer(headers: &HeaderMap) -> ApiResult<Option<&str>> {
+    let Some(header) = headers.get(header::AUTHORIZATION) else {
+        return Ok(None);
+    };
+    let token = header.to_str().ok().and_then(|value| value.split_once(' '));
+    let token = token.filter(|(way, _)| way.eq_ignore_ascii_case("bearer"));
+    let (_, token) = token.ok_or(ApiError::Unauthorized("Send the token as a bearer token."))?;
+    Ok(Some(token.trim()))
+}
+
+/// Counts wrong tokens by where they come from, so that nobody can go on guessing.
+fn count_wrong<T>(
+    state: &AppState,
+    extensions: &Extensions,
+    found: &ApiResult<T>,
+) -> ApiResult<()> {
+    if matches!(found, Err(ApiError::Unauthorized(_))) {
+        let from = format!("token {}", source(extensions));
+        state.limiter.hit(&from, WRONG_TOKENS)?;
+    }
+    Ok(())
+}
+
+/// Who an AI app acts for. It brings an access token, or one it got when the person
+/// connected it. Unlike the rest of the API this never goes by a browser's session.
+pub async fn acting_for(
+    state: &AppState,
+    headers: &HeaderMap,
+    extensions: &Extensions,
+) -> ApiResult<Acting> {
+    let token = bearer(headers)?.ok_or(ApiError::Unauthorized("Connect this app first."))?;
+    let found = if token.starts_with(oauth::TOKEN_PREFIX) {
+        oauth::acting(state, token).await
+    } else {
+        let found = token_owner(state, token).await;
+        found.map(|(user, can_write)| Acting { user, can_write })
+    };
+    count_wrong(state, extensions, &found)?;
+    let acting = found?;
+    let user = format!("user {}", acting.user.id);
+    state.limiter.hit(&user, state.rate_limit)?;
+    Ok(acting)
+}
+
 /// Whoever sent the request, known by their session or by an access token.
 pub struct CurrentUser(pub User);
 
@@ -140,30 +204,22 @@ impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
-        let header = parts
-            .headers
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok());
-        let Some(header) = header else {
+        let writing = !only_reads(&parts.method, parts.uri.path());
+        if let Some(Acting { user, can_write }) = parts.extensions.get() {
+            return match writing && !can_write {
+                true => Err(READS_ONLY),
+                false => Ok(Self(user.clone())),
+            };
+        }
+        let Some(token) = bearer(&parts.headers)? else {
             let user = SessionUser::from_request_parts(parts, state).await?.0;
             state
                 .limiter
                 .hit(&format!("user {}", user.id), state.rate_limit)?;
             return Ok(Self(user));
         };
-        let token = header
-            .split_once(' ')
-            .filter(|(way, _)| way.eq_ignore_ascii_case("bearer"));
-        let (_, token) =
-            token.ok_or(ApiError::Unauthorized("Send the token as a bearer token."))?;
-        let writing = !matches!(parts.method, Method::GET | Method::HEAD);
-        let user = user_for_token(state, token.trim(), writing).await;
-        if matches!(user, Err(ApiError::Unauthorized(_))) {
-            state.limiter.hit(
-                &format!("token {}", source(&parts.extensions)),
-                WRONG_TOKENS,
-            )?;
-        }
+        let user = user_for_token(state, token, writing).await;
+        count_wrong(state, &parts.extensions, &user)?;
         let user = user?;
         state
             .limiter
@@ -174,6 +230,15 @@ impl FromRequestParts<AppState> for CurrentUser {
 
 /// The owner of an access token, if it is valid and allows what it is used for.
 pub async fn user_for_token(state: &AppState, token: &str, writing: bool) -> ApiResult<User> {
+    let (user, can_write) = token_owner(state, token).await?;
+    if writing && !can_write {
+        return Err(READS_ONLY);
+    }
+    Ok(user)
+}
+
+/// The owner of an access token, and whether it may change anything.
+async fn token_owner(state: &AppState, token: &str) -> ApiResult<(User, bool)> {
     const WRONG: ApiError = ApiError::Unauthorized("That access token is not valid.");
     if !token.starts_with(TOKEN_PREFIX) {
         return Err(WRONG);
@@ -189,9 +254,6 @@ pub async fn user_for_token(state: &AppState, token: &str, writing: bool) -> Api
         .find_one(filter.clone())
         .await?
         .ok_or(WRONG)?;
-    if writing && !found.can_write {
-        return Err(ApiError::Forbidden("This access token can only read."));
-    }
     // Once a minute is precise enough, and saves a write for every request.
     let minute_ago = now.timestamp_millis() - 60_000;
     if found
@@ -201,12 +263,9 @@ pub async fn user_for_token(state: &AppState, token: &str, writing: bool) -> Api
         let used = doc! { "$set": { "last_used_at": now } };
         state.db.tokens().update_one(filter, used).await?;
     }
-    state
-        .db
-        .users()
-        .find_one(doc! { "_id": found.user_id })
-        .await?
-        .ok_or(WRONG)
+    let owner = doc! { "_id": found.user_id };
+    let owner = state.db.users().find_one(owner).await?.ok_or(WRONG)?;
+    Ok((owner, found.can_write))
 }
 
 /// Someone signed in with a browser. Used where an access token must not be enough, such as

@@ -10,6 +10,7 @@ pub mod ledger;
 pub mod limiter;
 pub mod live;
 pub mod mail;
+pub mod mcp;
 pub mod models;
 pub mod notify;
 pub mod pipeline;
@@ -17,6 +18,7 @@ pub mod plans;
 pub mod query;
 pub mod routes;
 pub mod runs;
+pub mod sheet;
 pub mod store;
 pub mod vault;
 pub mod workflow;
@@ -166,17 +168,26 @@ pub fn app(state: AppState, config: &Config) -> Router {
         })
         .on_response(DefaultOnResponse::new().level(Level::INFO));
 
+    // AI apps reach the same API, but from the inside.
+    let inner = routes::router().with_state(state.clone());
+
     Router::new()
         .nest("/api", routes::router())
         .nest("/git", routes::git_http::router())
+        .nest("/.well-known", routes::oauth::well_known())
+        .merge(mcp::router(inner))
         .nest_service("/assets", assets)
         .fallback_service(web)
         .layer(middleware::from_fn(auth::reject_cross_origin_writes))
         .layer(middleware::from_fn_with_state(state.clone(), add_headers))
-        // What Git sends is compressed already.
-        .layer(CompressionLayer::new().compress_when(
-            DefaultPredicate::new().and(NotForContentType::const_new("application/x-git")),
-        ))
+        // What Git sends is compressed already, and so are ZIP files.
+        .layer(
+            CompressionLayer::new().compress_when(
+                DefaultPredicate::new()
+                    .and(NotForContentType::const_new("application/x-git"))
+                    .and(NotForContentType::const_new("application/zip")),
+            ),
+        )
         .layer(trace)
         .layer(middleware::from_fn(
             move |mut request: Request, next: Next| {
@@ -214,7 +225,8 @@ fn loggable(path: &str) -> String {
 
 async fn add_headers(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let (is_api, is_asset) = (path.starts_with("/api"), path.starts_with("/assets/"));
+    let is_api = path.starts_with("/api") || path == "/mcp";
+    let is_asset = path.starts_with("/assets/");
     let mut response = next.run(request).await;
     let found = response.status().is_success();
     let headers = response.headers_mut();

@@ -1,26 +1,31 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { DownloadIcon, FileUpIcon } from "lucide-react";
+import { Suspense, lazy, useState } from "react";
 import type { FormEvent } from "react";
 import { Link } from "react-router";
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { api } from "../api";
+import { api, projectAt } from "../api";
 import { Burndown } from "../BurndownChart";
 import { CapacityTable } from "../CapacityTable";
 import { Velocity } from "../VelocityChart";
 import type { Sprint } from "../api";
 import { refreshLists, useProject, useSprintProgress } from "../data";
 import { addDays, formatDay, parseDay, sprintPhase, toDay } from "../dates";
+import { TransferMenu, download } from "../exporting";
 import { useGlide, useReveal, useTitle, useToday } from "../hooks";
 import { LoadMore } from "../loading";
 import { changeNow, isPending, pendingId, settle, stableKey } from "../pending";
 import { ConfirmButton, Empty, Field, Modal, PageHead, useCloseModal } from "../ui";
 import { Skeleton } from "@/components/ui/skeleton";
+
+const SprintImport = lazy(() => import("../imports").then((all) => ({ default: all.SprintImport })));
 
 const LENGTH_DAYS = 14;
 
@@ -77,6 +82,7 @@ export function Sprints() {
   const { shown, query } = useReveal(sprints.filter((s) => `${s.name} ${s.goal}`.toLowerCase().includes(text)));
   useTitle("Sprints", project.name);
   const [editing, setEditing] = useState<Editing | null>(null);
+  const [importing, setImporting] = useState(false);
   /** Charts opened or closed by hand. The active sprint's is open to begin with. */
   const [charts, setCharts] = useState<Record<string, boolean>>({});
   const [planning, setPlanning] = useState<Record<string, boolean>>({});
@@ -120,7 +126,16 @@ export function Sprints() {
 
   return (
     <div className="w-full">
-      <PageHead title="Sprints">{canEdit && <Button onClick={() => setEditing({ form: ++forms, id: null, value: suggest(sprints) })}>New sprint</Button>}</PageHead>
+      <PageHead title="Sprints">
+        <div className="flex gap-2">
+          <TransferMenu>
+            {canEdit && <DropdownMenuItem onSelect={() => setImporting(true)}><FileUpIcon /> Import from a file</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => download(`${projectAt(path)}/sprints/export`)}><DownloadIcon /> Export as CSV</DropdownMenuItem>
+          </TransferMenu>
+          {canEdit && <Button onClick={() => setEditing({ form: ++forms, id: null, value: suggest(sprints) })}>New sprint</Button>}
+        </div>
+      </PageHead>
+      {importing && <Suspense><SprintImport onClose={() => setImporting(false)} /></Suspense>}
       {sprints.length > 0 && <Input type="search" className="mb-4 sm:max-w-xs" aria-label="Search sprints" placeholder="Search name or goal" value={search} onChange={(e) => setSearch(e.target.value)} />}
       {sprints.length === 0 ? (
         <Empty>No sprints yet. A sprint is a fixed stretch of time, often two weeks, with a set of items to finish.</Empty>

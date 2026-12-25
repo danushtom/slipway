@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     Body, Path, iso,
-    orgs::{add_member, check_room},
+    orgs::{MAX_POSITION, add_member, check_room},
     text,
 };
 use crate::{
@@ -31,6 +31,7 @@ pub struct InvitationView {
     id: String,
     email: String,
     role: OrgRole,
+    position: String,
     invited_by: String,
     expires_at: String,
 }
@@ -41,6 +42,7 @@ impl From<&Invitation> for InvitationView {
             id: i.id.clone(),
             email: i.email.clone(),
             role: i.role,
+            position: i.position.clone(),
             invited_by: i.invited_by.clone(),
             expires_at: iso(i.expires_at),
         }
@@ -72,6 +74,8 @@ pub struct Joined {
 pub struct NewInvitation {
     email: String,
     role: OrgRole,
+    #[serde(default)]
+    position: String,
 }
 
 pub async fn list(
@@ -130,6 +134,7 @@ pub async fn create(
         org_id: org.id,
         email,
         role: input.role,
+        position: text(&input.position, "Position", 0, MAX_POSITION)?,
         invited_by: user.name.clone(),
         expires_at: DateTime::from_millis(now.timestamp_millis() + VALID_FOR_MS),
     };
@@ -202,6 +207,7 @@ pub async fn accept(
         let member = OrgMember {
             user_id: user.id,
             role: invitation.role,
+            position: invitation.position,
         };
         let joined = audit::note(org.id, &user, "member.joined", &user.email);
         add_member(&state.db, &org, member, vec![used, joined]).await?;

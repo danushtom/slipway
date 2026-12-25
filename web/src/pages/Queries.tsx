@@ -8,10 +8,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { api } from "../api";
+import { api, projectAt } from "../api";
 import type { Condition, Definition, SavedQuery, Test } from "../api";
 import { useProject } from "../data";
-import { formatAgo, formatMoment } from "../dates";
+import { formatAgo, formatMoment, toDay } from "../dates";
+import { timeZone } from "../charts";
+import { ExportButton, downloadFor } from "../exporting";
 import { useDebounced, useTitle } from "../hooks";
 import { flatten } from "../lists";
 import { LineSkeletons, LoadMore, RowSkeletons } from "../loading";
@@ -83,6 +85,7 @@ function Editor({ saved, all, onOpen }: { saved: SavedQuery | null; all: SavedQu
             label="Saved query" growing className="w-60" value={saved?.id ?? ""} onChange={(id) => onOpen(id || null)}
             options={[{ value: "", label: "New query" }, ...all.map((q) => ({ value: q.id, label: q.name, icon: q.shared ? <UsersIcon aria-label="Shared" className="text-muted-foreground" /> : undefined }))]}
           />
+          <ExportButton onExport={() => downloadFor(`${projectAt(path)}/search/export`, { definition: runnable(definition, project), today: toDay(new Date()), tz: timeZone() })} />
           {saved && mine && draft && <Button pending={update.isPending} onClick={() => update.mutate({})}>Save changes</Button>}
           <Button variant={saved ? "outline" : "default"} onClick={() => setNaming(true)}>{saved ? "Save as new" : "Save query"}</Button>
           {draft && <Button variant="ghost" onClick={() => setDraft(null)}>Discard</Button>}

@@ -46,6 +46,8 @@ struct MemberView {
     name: String,
     email: String,
     role: Role,
+    /// What they do in the organisation, such as "Developer".
+    position: String,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +88,11 @@ fn summary(access: &Access, user: &User) -> ProjectSummary {
 
 pub async fn view(db: &Db, access: &Access, user: &User) -> ApiResult<Json<ProjectView>> {
     let members = &access.project.members;
+    let org = doc! { "_id": access.project.org_id };
+    let org = db.orgs().find_one(org).await?;
+    let positions = org.into_iter().flat_map(|org| org.members);
+    let mut positions: HashMap<ObjectId, String> =
+        positions.map(|m| (m.user_id, m.position)).collect();
     let ids: Vec<ObjectId> = members.iter().map(|m| m.user_id).collect();
     let users: Vec<User> = db
         .users()
@@ -98,6 +105,7 @@ pub async fn view(db: &Db, access: &Access, user: &User) -> ApiResult<Json<Proje
         .iter()
         .filter_map(|m| by_id.remove(&m.user_id).map(|u| (u, m.role)))
         .map(|(u, role)| MemberView {
+            position: positions.remove(&u.id).unwrap_or_default(),
             id: u.id.to_hex(),
             photo: u.photo_url(),
             name: u.name,

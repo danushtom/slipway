@@ -1,11 +1,17 @@
 //! Test cases, written down step by step, and test runs, in which people go through them.
 
+use std::collections::HashMap;
+
 use axum::{Json, extract::State, http::StatusCode};
 use futures_util::TryStreamExt;
 use mongodb::bson::{Bson, DateTime, doc, oid::ObjectId, to_bson, to_document};
 use serde::{Deserialize, Serialize};
 
-use super::{Body, Page, Path, Query, cut_page, escape_regex, iso, object_id, text};
+use super::{
+    Body, Page, Path, Query,
+    batch::{Done, Outcome as Fate},
+    cut_page, escape_regex, iso, object_id, text,
+};
 use crate::{
     AppState,
     auth::{CurrentUser, project_for},
@@ -166,7 +172,141 @@ pub async fn create_case(
 ) -> ApiResult<(StatusCode, Json<CaseView>)> {
     let db = &state.db;
     let project = project_for(db, &user, &org, &key, Role::Member).await?;
-    let mut case = TestCase {
+    let mut case = blank(&project);
+    input.apply(&mut case)?;
+    case.number = db.next_tests(project.id, 1).await?;
+    db.write_all(&[
+        Op::Insert(TEST_CASES, to_document(&case)?),
+        live::tests_changed(project.id),
+    ])
+    .await?;
+    Ok((StatusCode::CREATED, Json(case.into())))
+}
+
+#[derive(Deserialize)]
+pub struct CaseBatch {
+    cases: Vec<CaseEntry>,
+    /// Changes nothing, and says what would happen.
+    #[serde(default)]
+    preview: bool,
+}
+
+/// A case in a batch. What is left out stays as it is.
+#[derive(Deserialize)]
+struct CaseEntry {
+    /// The case to change. A new one is made if this is left out.
+    number: Option<i64>,
+    /// What to call it when something is wrong with it, such as "Row 12".
+    label: Option<String>,
+    title: Option<String>,
+    area: Option<String>,
+    steps: Option<Vec<TestStep>>,
+    items: Option<Vec<i64>>,
+}
+
+/// Makes and changes many cases in one go: all of them, or none.
+pub async fn batch(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path((org, key)): ProjectAddress,
+    Body(input): Body<CaseBatch>,
+) -> ApiResult<Json<Vec<Done>>> {
+    const MAX: usize = 100;
+    let db = &state.db;
+    let project = project_for(db, &user, &org, &key, Role::Member).await?;
+    if input.cases.is_empty() || input.cases.len() > MAX {
+        return Err(bad(format!("Send from 1 to {MAX} test cases at a time.")));
+    }
+    let numbers: Vec<i64> = input.cases.iter().filter_map(|case| case.number).collect();
+    let filter = doc! { "project_id": project.id, "number": { "$in": numbers } };
+    let known = db.test_cases().find(filter).await?;
+    let known: Vec<TestCase> = known.try_collect().await?;
+    let mut known: HashMap<i64, TestCase> = known.into_iter().map(|c| (c.number, c)).collect();
+
+    let (mut done, mut cases, mut problems) = (Vec::new(), Vec::new(), Vec::new());
+    for (at, entry) in input.cases.into_iter().enumerate() {
+        let label = entry
+            .label
+            .unwrap_or_else(|| format!("Test case {}", at + 1));
+        let number = entry.number;
+        let planned = (|| {
+            let old = match number {
+                // Taken out, so that a second change to the same case is noticed.
+                Some(number) => Some(known.remove(&number).ok_or_else(|| {
+                    bad("There is no test case with that number in this project.")
+                })?),
+                None => None,
+            };
+            let new = old.is_none();
+            let mut case = old.unwrap_or_else(|| blank(&project));
+            let before = to_document(&case)?;
+            CaseInput {
+                title: entry.title.unwrap_or_else(|| case.title.clone()),
+                area: entry.area.unwrap_or_else(|| case.area.clone()),
+                steps: entry.steps.unwrap_or_else(|| case.steps.clone()),
+                items: entry.items.unwrap_or_else(|| case.items.clone()),
+                rev: case.rev,
+            }
+            .apply(&mut case)?;
+            let mut after = to_document(&case)?;
+            after.insert("updated_at", before.get("updated_at"));
+            Ok((new, before != after, case))
+        })();
+        match planned {
+            Ok((new, changed, case)) => {
+                let fate = match (new, changed) {
+                    (true, _) => Fate::Created,
+                    (_, true) => Fate::Changed,
+                    _ => Fate::Same,
+                };
+                done.push(Done::new(number, fate));
+                if fate != Fate::Same {
+                    cases.push((done.len() - 1, new, case));
+                }
+            }
+            Err(ApiError::BadRequest(reason)) => {
+                problems.push(format!("{label}: {reason}"));
+                done.push(Done::wrong(reason));
+            }
+            Err(other) => return Err(other),
+        }
+    }
+    if input.preview {
+        return Ok(Json(done));
+    }
+    if !problems.is_empty() {
+        problems.truncate(5);
+        return Err(bad(problems.join(" ")));
+    }
+    if cases.is_empty() {
+        return Ok(Json(done));
+    }
+    let made = cases.iter().filter(|(_, new, _)| *new).count();
+    let mut next = match made {
+        0 => 0,
+        made => db.next_tests(project.id, made).await?,
+    };
+    let mut ops = vec![live::tests_changed(project.id)];
+    for (at, new, mut case) in cases {
+        if new {
+            case.number = next;
+            next += 1;
+            ops.push(Op::Insert(TEST_CASES, to_document(&case)?));
+        } else {
+            let same = doc! { "_id": case.id, "rev": case.rev };
+            case.rev += 1;
+            let mut set = to_document(&case)?;
+            set.remove("_id");
+            ops.push(Op::UpdateOne(TEST_CASES, same, doc! { "$set": set }));
+        }
+        done[at].number = Some(case.number);
+    }
+    db.write_all(&ops).await?;
+    Ok(Json(done))
+}
+
+fn blank(project: &Project) -> TestCase {
+    TestCase {
         id: ObjectId::new(),
         project_id: project.id,
         number: 0,
@@ -176,15 +316,7 @@ pub async fn create_case(
         items: vec![],
         rev: 1,
         updated_at: DateTime::now(),
-    };
-    input.apply(&mut case)?;
-    case.number = db.next_test(project.id).await?;
-    db.write_all(&[
-        Op::Insert(TEST_CASES, to_document(&case)?),
-        live::tests_changed(project.id),
-    ])
-    .await?;
-    Ok((StatusCode::CREATED, Json(case.into())))
+    }
 }
 
 async fn find_case(db: &Db, project: &Project, number: i64) -> ApiResult<TestCase> {

@@ -15,6 +15,8 @@ export interface Option {
   value: string;
   label: string;
   icon?: ReactNode;
+  /** Said more quietly beside the label. It can be searched for too. */
+  hint?: string;
 }
 
 interface SearchSelectProps {
@@ -90,7 +92,7 @@ export function SearchSelect(props: SearchSelectProps) {
                 <CommandGroup>
                   {options.map((option) => (
                     <CommandItem
-                      key={option.value} value={itemKey(option)} keywords={[option.label]}
+                      key={option.value} value={itemKey(option)} keywords={[option.label, option.hint ?? ""]}
                       data-checked={option.value === value}
                       onSelect={() => {
                         change(false);
@@ -98,7 +100,7 @@ export function SearchSelect(props: SearchSelectProps) {
                       }}
                     >
                       {option.icon}
-                      <span className="min-w-0 break-words">{option.label}</span>
+                      <span className="min-w-0 break-words">{option.label}{option.hint && <span className="ml-1.5 text-xs text-muted-foreground">{option.hint}</span>}</span>
                     </CommandItem>
                   ))}
                 </CommandGroup>
@@ -111,8 +113,8 @@ export function SearchSelect(props: SearchSelectProps) {
   );
 }
 
-export const memberOptions = (members: User[]): Option[] =>
-  members.filter((m) => !isPending(m.id)).map((m) => ({ value: m.id, label: m.name, icon: <Person person={m} size="xs" /> }));
+export const memberOptions = (members: (User & { position?: string })[]): Option[] =>
+  members.filter((m) => !isPending(m.id)).map((m) => ({ value: m.id, label: m.name, hint: m.position, icon: <Person person={m} size="xs" /> }));
 
 export const sprintOptions = (sprints: Sprint[]): Option[] =>
   sprints.filter((s) => !isPending(s.id)).map((s) => ({ value: s.id, label: s.name }));

@@ -216,9 +216,9 @@ pub fn field_value(field: &FieldDef, kind: Kind, value: &Value) -> ApiResult<Opt
     }
     if !field.types.is_empty() && !field.types.contains(&kind) {
         return Err(bad(format!(
-            "{} is not used for a {}.",
+            "{} is not used for {}.",
             field.name,
-            kind.as_str()
+            kind.called()
         )));
     }
     let wrong = |what: &str| bad(format!("{} must be {what}.", field.name));

@@ -95,7 +95,7 @@ impl Column {
         let path = field.to_owned();
         Ok(match field {
             "title" => Self::Text(path),
-            "points" | "priority" | "number" => Self::Number(path),
+            "points" | "priority" | "number" | "parent" => Self::Number(path),
             "state" | "type" | "category" => Self::Choice(path),
             "assignee" => Self::Person("assignee_id".into()),
             "sprint" => Self::Sprint("sprint_id".into()),
@@ -172,6 +172,15 @@ impl Definition {
             _ => Err(bad("Items can't be sorted by that field.")),
         }
     }
+}
+
+/// The order for a list that is sorted by one value. Items with the same one go by number.
+pub fn order(path: &str, direction: i32) -> Document {
+    let mut order = doc! { path: direction };
+    if path != "number" {
+        order.insert("number", 1);
+    }
+    order
 }
 
 fn text(value: &Value) -> ApiResult<&str> {

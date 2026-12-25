@@ -129,7 +129,15 @@ Done when: two users can plan a sprint and move work across the board, and the A
 - Docker setup with HTTPS and daily backups, rate limits, import from Jira and Azure DevOps.
   See [DEPLOY.md](DEPLOY.md)
 
+### 8. In, out and AI (built)
+- Import of items from any CSV file with a preview, also to change many at once. Import of sprints,
+  test cases, pages and invitations. Export of every list, and of a whole project
+- An MCP server with which AI apps work as the person who connected them, and a sign-in for them.
+  See [AI.md](AI.md)
+- Positions of people, such as Developer
+
 ### Open
+- Connecting GitHub, for teams that keep their code there
 - Taking payment for plans. Needs an account with a payment provider, and prices
 - More than one server process at a time: limits are counted in memory, and repositories are
   in a folder of one machine
@@ -145,5 +153,5 @@ runner/   Program that carries out pipeline jobs
 web/      React interface
 deploy/   HTTPS proxy settings and the backup script
 scripts/  Sample data
-docs/     This plan, deployment and pipelines
+docs/     This plan, deployment, pipelines and AI apps
 ```

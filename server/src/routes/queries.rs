@@ -19,7 +19,7 @@ use crate::{
     error::{ApiError, ApiResult, bad},
     live,
     models::{Project, Role, SavedQuery, Sprint, User, WorkItem},
-    query::{Definition, Now},
+    query::{Definition, Now, order},
 };
 
 const MAX_PER_PROJECT: u64 = 200;
@@ -70,9 +70,9 @@ fn utc() -> String {
 
 #[derive(Deserialize)]
 pub struct Run {
-    definition: Definition,
+    pub definition: Definition,
     #[serde(flatten)]
-    clock: Clock,
+    pub clock: Clock,
     after: Option<String>,
     limit: Option<u32>,
 }
@@ -94,7 +94,7 @@ pub struct Group {
     points: f64,
 }
 
-async fn now(db: &Db, project: &Project, user: &User, clock: Clock) -> ApiResult<Now> {
+pub async fn now(db: &Db, project: &Project, user: &User, clock: Clock) -> ApiResult<Now> {
     let today = clock.today.format("%Y-%m-%d").to_string();
     let current: Vec<Sprint> = db
         .sprints()
@@ -284,7 +284,7 @@ pub async fn run(
         db.items()
             .find(page)
             .projection(doc! { "description": 0 })
-            .sort(doc! { &path: direction, "number": 1 })
+            .sort(order(&path, direction))
             .limit(i64::from(limit) + 1)
             .await?
             .try_collect::<Vec<WorkItem>>()

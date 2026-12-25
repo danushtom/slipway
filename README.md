@@ -3,10 +3,12 @@
 Planning, code, pipelines, tests and docs in one place, for one team or many separate
 organisations: boards with your own workflow and fields, sprints, queries and dashboards; Git
 repositories with pull requests; pipelines with live logs and approvals; a wiki, test runs and
-package feeds. Changes by others appear on screen as they happen.
+package feeds. Changes by others appear on screen as they happen. Claude and other AI apps can
+work in it too, with the access of whoever connects them.
 
 - [docs/DEPLOY.md](docs/DEPLOY.md): run it on a server with Docker, and all settings
 - [docs/PIPELINES.md](docs/PIPELINES.md): write pipelines and set up runners
+- [docs/AI.md](docs/AI.md): connect Claude and other AI apps
 - [docs/PLAN.md](docs/PLAN.md): how it is built, and what is open
 
 ## Run it
@@ -33,6 +35,19 @@ node scripts/seed-code.mjs
 ```
 
 The demo sign-in details are at the top of `scripts/seed-demo.mjs`.
+
+## In and out
+
+- **Items** come in from any CSV file: a spreadsheet, Jira, Azure DevOps or another tool. Use the
+  arrows beside New item. You say what each column is and see what would happen before it does.
+- **Changing many at once:** export items, change them in a spreadsheet and import the file again.
+  Rows with a key change that item. An empty cell empties the field.
+- **Sprints, test cases, pages and invitations** can be imported on their own pages. Pages come from
+  Markdown files, a folder of them, or a ZIP file.
+- **Lists** can be exported where they are shown: items, queries, sprints, test cases, results of test
+  runs, members and the audit log as CSV, and docs as Markdown.
+- **Everything:** a project's settings have a button that puts all of it into one ZIP file, but for
+  repositories, which Git takes out whole.
 
 ## Settings
 

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CopyIcon } from "lucide-react";
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, useNavigate } from "react-router";
 import { toast } from "sonner";
@@ -10,12 +10,16 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { ApiError, api } from "../api";
 import type { Invitation, Org, OrgMember, OrgRole } from "../api";
 import { formatMoment } from "../dates";
+import { ExportButton, download } from "../exporting";
 import { useGlide, useReveal, useTitle } from "../hooks";
 import { ListSkeletons, LoadMore } from "../loading";
 import { changeNow } from "../pending";
+import { PositionField, PositionInPlace } from "../PositionField";
 import { ConfirmButton, Empty, ErrorText, Field, PageHead, Person } from "../ui";
 import { useOrg } from "./OrgShell";
 import { useServerSettings } from "./SignIn";
+
+const PeopleImport = lazy(() => import("../imports").then((all) => ({ default: all.PeopleImport })));
 
 const ROLES: { id: OrgRole; label: string }[] = [
   { id: "member", label: "Member: sees projects they're added to" },
@@ -30,7 +34,8 @@ export function Members() {
   const list = useGlide<HTMLUListElement>();
   const [search, setSearch] = useState("");
   const text = search.trim().toLowerCase();
-  const { shown, query } = useReveal(org.members.filter((m) => `${m.name} ${m.email}`.toLowerCase().includes(text)));
+  const { shown, query } = useReveal(org.members.filter((m) => `${m.name} ${m.email} ${m.position}`.toLowerCase().includes(text)));
+  const positions = org.members.map((m) => m.position);
   useTitle("Members", org.name);
 
   const queryKey = ["org", org.slug];
@@ -41,9 +46,12 @@ export function Members() {
     undo?.();
   };
   const change = useMutation({
-    mutationFn: ({ id, role }: { id: string; role: OrgRole }) => api.changeOrgRole(org.slug, id, role),
-    onMutate: ({ id, role }) => changeMembers((all) => all.map((m) => (m.id === id ? { ...m, role } : m))),
-    onSuccess: (updated) => client.setQueryData(queryKey, updated),
+    mutationFn: ({ id, ...change_ }: { id: string; role?: OrgRole; position?: string }) => api.changeOrgMember(org.slug, id, change_),
+    onMutate: ({ id, ...change_ }) => changeMembers((all) => all.map((m) => (m.id === id ? { ...m, ...change_ } : m))),
+    onSuccess: (updated, { position }) => {
+      client.setQueryData(queryKey, updated);
+      if (position !== undefined) client.invalidateQueries({ queryKey: ["project"] });
+    },
     onError: failed,
   });
   const remove = useMutation({
@@ -61,20 +69,23 @@ export function Members() {
 
   return (
     <>
-      <PageHead title="Members" />
-      <Input type="search" className="mb-4 sm:max-w-xs" aria-label="Search members" placeholder="Search name or email" value={search} onChange={(e) => setSearch(e.target.value)} />
+      <PageHead title="Members">{isAdmin && <ExportButton onExport={() => download(`/orgs/${org.slug}/members/export`)} />}</PageHead>
+      <Input type="search" className="mb-4 sm:max-w-xs" aria-label="Search members" placeholder="Search name, email or position" value={search} onChange={(e) => setSearch(e.target.value)} />
       {shown.length === 0 && <Empty>Nobody matches “{search.trim()}”.</Empty>}
       <ul ref={list} className="divide-y overflow-hidden rounded-lg border bg-card shadow-xs empty:hidden">
         {shown.map((m) => {
           const onlyOwner = m.role === "owner" && owners === 1;
           const canChange = !onlyOwner && (isOwner || (isAdmin && m.role !== "owner"));
           return (
-            <li key={m.id} className="flex flex-wrap items-center gap-3 bg-card px-4 py-3 transition-colors hover:bg-muted/40">
+            <li key={m.id} className="flex flex-wrap items-center gap-3 bg-card px-4 py-3 transition-colors hover:bg-muted/40 lg:grid lg:grid-cols-[auto_minmax(0,1fr)_11rem_19rem_5.5rem]">
               <Person person={m} size="lg" />
               <span className="grid min-w-48 flex-1 break-words">
                 <span className="font-medium">{m.name}{m.id === me.id && " (you)"}</span>
                 <span className="text-muted-foreground">{m.email}</span>
               </span>
+              {isAdmin || m.id === me.id
+                ? <PositionInPlace name={m.name} value={m.position} used={positions} onSave={(position) => change.mutate({ id: m.id, position })} />
+                : <span className="w-44 text-muted-foreground">{m.position}</span>}
               <NativeSelect
                 aria-label={`Role for ${m.name}`} value={m.role} disabled={!canChange}
                 title={onlyOwner ? "An organisation needs at least one owner" : undefined}
@@ -82,13 +93,13 @@ export function Members() {
               >
                 {ROLES.filter((r) => isOwner || r.id !== "owner" || m.role === "owner").map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
               </NativeSelect>
-              {m.id === me.id ? !onlyOwner && (
+              {m.id === me.id ? onlyOwner ? <span /> : (
                 <ConfirmButton
                   label="Leave" title={`Leave ${org.name}?`} action="Leave organisation"
                   description="You lose access to all its projects, and items assigned to you become unassigned. Coming back takes a new invitation."
                   onConfirm={() => remove.mutate(m.id)}
                 />
-              ) : canChange && (
+              ) : !canChange ? <span /> : (
                 <ConfirmButton
                   label="Remove" title={`Remove ${m.name} from ${org.name}?`} action="Remove"
                   description="They lose access to all its projects at once, and items assigned to them become unassigned."
@@ -111,10 +122,11 @@ function Invitations() {
   const queryKey = ["invitations", org.slug];
   const list = useGlide<HTMLUListElement>();
   const [link, setLink] = useState<{ email: string; url: string } | null>(null);
+  const [importing, setImporting] = useState(false);
   const settings = useServerSettings().data;
   const invitations = useQuery({ queryKey, queryFn: () => api.invitations(org.slug) });
   const invite = useMutation({
-    mutationFn: (body: { email: string; role: OrgRole }) => api.invite(org.slug, body),
+    mutationFn: (body: { email: string; role: OrgRole; position: string }) => api.invite(org.slug, body),
     onSuccess: ({ token, email }) => {
       setLink({ email, url: `${window.location.origin}/join/${token}` });
       client.invalidateQueries({ queryKey });
@@ -138,7 +150,7 @@ function Invitations() {
     const element = event.currentTarget;
     const form = new FormData(element);
     setLink(null);
-    invite.mutate({ email: String(form.get("email")), role: form.get("role") as OrgRole }, { onSuccess: () => element.reset() });
+    invite.mutate({ email: String(form.get("email")), role: form.get("role") as OrgRole, position: String(form.get("position")) }, { onSuccess: () => element.reset() });
   }
 
   async function copy(url: string) {
@@ -156,8 +168,9 @@ function Invitations() {
         <h2 className="text-base font-medium">Invite someone</h2>
         <p className="text-muted-foreground">You get a private link to send them. It works once, for that address, within 7 days.</p>
       </div>
-      <form onSubmit={onSubmit} className="grid max-w-3xl items-end gap-4 sm:grid-cols-[1fr_16rem_auto]">
+      <form onSubmit={onSubmit} className="grid max-w-4xl items-end gap-4 sm:grid-cols-[1fr_12rem_16rem_auto]">
         <Field label="Email"><Input name="email" type="email" required maxLength={254} /></Field>
+        <Field label="Position (optional)"><PositionField name="position" used={org.members.map((m) => m.position)} /></Field>
         <Field label="Role">
           <NativeSelect className="w-full" name="role" defaultValue="member">
             {ROLES.filter((r) => r.id !== "owner").map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
@@ -165,6 +178,8 @@ function Invitations() {
         </Field>
         <Button type="submit" pending={invite.isPending}>Create link</Button>
       </form>
+      <p className="text-muted-foreground">Many people at once? <button type="button" className="text-primary underline underline-offset-2" onClick={() => setImporting(true)}>Invite them from a CSV file</button>.</p>
+      {importing && <Suspense><PeopleImport slug={org.slug} members={org.members} mailed={settings?.mail ?? false} onClose={() => setImporting(false)} /></Suspense>}
       {invite.isError && (
         <ErrorText>
           {invite.error.message}{" "}
@@ -187,7 +202,7 @@ function Invitations() {
           <li key={i.id} className="flex flex-wrap items-center gap-3 bg-card px-4 py-3">
             <span className="grid min-w-48 flex-1 break-words">
               <span className="font-medium">{i.email}</span>
-              <span className="text-muted-foreground">Invited as {i.role} by {i.invited_by}, until {formatMoment(i.expires_at)}</span>
+              <span className="text-muted-foreground">Invited as {i.position ? `${i.position}, ${i.role},` : i.role} by {i.invited_by}, until {formatMoment(i.expires_at)}</span>
             </span>
             <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => revoke.mutate(i.id)}>Withdraw</Button>
           </li>
