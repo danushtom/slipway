@@ -1,22 +1,71 @@
 use std::net::SocketAddr;
 
-use slipway::{AppState, app, config::Config, db::Db, models::Purpose};
+use slipway::{
+    AppState, app,
+    config::Config,
+    db::Db,
+    leaving, legal,
+    models::{Purpose, User},
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing_subscriber::EnvFilter;
 
-/// Prints a link that sets a new password. For whoever runs the server, where it can't send
-/// email: `slipway reset-password someone@example.com`.
-async fn reset_password(state: &AppState) -> Result<(), Box<dyn std::error::Error>> {
+/// The account whose email address was given after the command.
+async fn named_account(state: &AppState) -> Result<User, Box<dyn std::error::Error>> {
     let email = std::env::args()
         .nth(2)
         .ok_or("Add the email address of the account.")?;
     let filter = mongodb::bson::doc! { "email": email.trim().to_lowercase() };
-    let user = state
-        .db
-        .users()
-        .find_one(filter)
-        .await?
-        .ok_or("There is no such account.")?;
+    let user = state.db.users().find_one(filter).await?;
+    Ok(user.ok_or("There is no such account.")?)
+}
+
+/// Deletes an account or an organisation, for whoever runs the server: when someone asks for
+/// it who can't sign in, or when the law or the terms demand it.
+///   slipway delete-account someone@example.com --yes
+///   slipway delete-organisation acme --yes
+async fn delete(state: &AppState, what: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let sure = std::env::args().nth(3).as_deref() == Some("--yes");
+    let done = if what == "delete-account" {
+        let user = named_account(state).await?;
+        println!("Account: {} <{}>", user.name, user.email);
+        let all = leaving::consequences(&state.db, user.id).await;
+        for org in all.map_err(|e| format!("{e:?}"))?.alone {
+            println!(
+                "With it goes the organisation {}, as nobody else is in it.",
+                org.name
+            );
+        }
+        match sure {
+            true => leaving::delete_account(state, &user).await,
+            false => return Err("This can't be undone. Add --yes to do it.".into()),
+        }
+    } else {
+        let slug = std::env::args().nth(2).ok_or("Add its web address.")?;
+        let filter = mongodb::bson::doc! { "slug": slug.to_lowercase() };
+        let org = state.db.orgs().find_one(filter).await?;
+        let org = org.ok_or("There is no such organisation.")?;
+        let (people, projects) = (org.members.len(), org.project_count);
+        println!(
+            "Organisation: {}, people: {people}, projects: {projects}",
+            org.name
+        );
+        match sure {
+            true => leaving::remove_org(state, &org).await,
+            false => return Err("This can't be undone. Add --yes to do it.".into()),
+        }
+    };
+    done.map_err(|e| format!("{e:?}"))?.finish(state).await;
+    // Time for the email about it to go out.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    println!("Deleted.");
+    Ok(())
+}
+
+/// Prints a link that sets a new password. For whoever runs the server, where it can't send
+/// email: `slipway reset-password someone@example.com`.
+async fn reset_password(state: &AppState) -> Result<(), Box<dyn std::error::Error>> {
+    let user = named_account(state).await?;
     let link = slipway::mail::link(state, &user, Purpose::Reset).await;
     println!("{}", link.map_err(|e| format!("{e:?}"))?);
     Ok(())
@@ -64,6 +113,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("check") {
         return check(&config.addr).await;
     }
+    legal::check(&config)?;
     if !config.web_dir.join("index.html").exists() {
         tracing::warn!(
             "No web interface in {}. Build it with `npm run build` in the web folder.",
@@ -77,8 +127,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|e| format!("Could not upgrade the database: {e:?}"))?;
     let state = AppState::new(db, &config)?;
-    if let Some("reset-password") = std::env::args().nth(1).as_deref() {
-        return reset_password(&state).await;
+    match std::env::args().nth(1).as_deref() {
+        Some("reset-password") => return reset_password(&state).await,
+        Some(what @ ("delete-account" | "delete-organisation")) => {
+            return delete(&state, what).await;
+        }
+        _ => {}
+    }
+    if let Some(legal) = &state.legal {
+        let kept = legal.keep(&state.db).await;
+        kept.map_err(|e| format!("Could not store the terms: {e:?}"))?;
     }
     let (cleaner, files) = (state.db.clone(), state.git.clone());
     tokio::spawn(async move {

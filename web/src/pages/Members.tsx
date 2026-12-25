@@ -121,14 +121,14 @@ function Invitations() {
   const client = useQueryClient();
   const queryKey = ["invitations", org.slug];
   const list = useGlide<HTMLUListElement>();
-  const [link, setLink] = useState<{ email: string; url: string } | null>(null);
+  const [link, setLink] = useState<{ email: string; url: string; mailed: boolean } | null>(null);
   const [importing, setImporting] = useState(false);
   const settings = useServerSettings().data;
   const invitations = useQuery({ queryKey, queryFn: () => api.invitations(org.slug) });
   const invite = useMutation({
     mutationFn: (body: { email: string; role: OrgRole; position: string }) => api.invite(org.slug, body),
-    onSuccess: ({ token, email }) => {
-      setLink({ email, url: `${window.location.origin}/join/${token}` });
+    onSuccess: ({ token, email, mailed }) => {
+      setLink({ email, mailed, url: `${window.location.origin}/join/${token}` });
       client.invalidateQueries({ queryKey });
     },
   });
@@ -188,7 +188,7 @@ function Invitations() {
       )}
       {link && (
         <div className="grid max-w-3xl animate-in gap-2 rounded-lg border border-primary/40 bg-primary/5 p-4 duration-200 fade-in-0 slide-in-from-top-1">
-          <p>{settings?.mail ? <>An email is on its way to <span className="font-medium">{link.email}</span>. You can also pass on the link yourself, which is shown only now.</> : <>Send this link to <span className="font-medium">{link.email}</span>. It is shown only now.</>}</p>
+          <p>{link.mailed ? <>An email is on its way to <span className="font-medium">{link.email}</span>. You can also pass on the link yourself, which is shown only now.</> : <>Send this link to <span className="font-medium">{link.email}</span>{settings?.mail && ", as no email went out"}. It is shown only now.</>}</p>
           <div className="flex gap-2">
             <Input readOnly aria-label="Invitation link" className="bg-background" value={link.url} onFocus={(e) => e.target.select()} />
             <Button onClick={() => copy(link.url)}><CopyIcon /> Copy</Button>

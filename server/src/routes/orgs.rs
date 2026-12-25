@@ -319,14 +319,27 @@ pub async fn remove_member(
         OrgRole::Admin
     };
     let db = &state.db;
-    let mut org = org_for(db, &user, &slug, needed).await?;
+    let org = org_for(db, &user, &slug, needed).await?;
     let role = org.role_of(member).ok_or(NOT_A_MEMBER)?;
     if role == OrgRole::Owner && org.role_of(user.id) != Some(OrgRole::Owner) {
         return Err(ApiError::Forbidden("Only an owner can remove an owner."));
     }
-    let old = org.members.clone();
-    org.members.retain(|m| m.user_id != member);
-    let (filter, update) = replace_members(&org, &old)?;
+    let mut ops = parting_ops(db, &org, member).await?;
+    ops.push(audit::note(
+        org.id,
+        &user,
+        "member.removed",
+        person_name(db, member).await?,
+    ));
+    db.write_all(&ops).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Takes someone out of an organisation, its projects and what is assigned to them there.
+pub async fn parting_ops(db: &Db, org: &Org, member: ObjectId) -> ApiResult<Vec<Op>> {
+    let mut left = org.clone();
+    left.members.retain(|m| m.user_id != member);
+    let (filter, update) = replace_members(&left, &org.members)?;
 
     let theirs = doc! { "org_id": org.id, "members.user_id": member };
     let projects: Vec<Project> = db
@@ -336,15 +349,9 @@ pub async fn remove_member(
         .try_collect()
         .await?;
     let ids: Vec<ObjectId> = projects.iter().map(|p| p.id).collect();
-    db.write_all(&[
+    Ok(vec![
         Op::UpdateOne(ORGS, filter, update),
         Op::DeleteMany(NOTIFICATIONS, doc! { "org_id": org.id, "user_id": member }),
-        audit::note(
-            org.id,
-            &user,
-            "member.removed",
-            person_name(db, member).await?,
-        ),
         live::org_changed(org.id),
         Op::UpdateMany(
             PROJECTS,
@@ -357,8 +364,6 @@ pub async fn remove_member(
             doc! { "$set": { "assignee_id": null }, "$inc": { "rev": 1_i64 } },
         ),
     ])
-    .await?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Saves the member list only if nobody else changed it since it was read. Without that,

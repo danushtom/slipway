@@ -6,7 +6,9 @@ pub mod db;
 pub mod error;
 pub mod git;
 pub mod hooks;
+pub mod leaving;
 pub mod ledger;
+pub mod legal;
 pub mod limiter;
 pub mod live;
 pub mod mail;
@@ -32,7 +34,7 @@ use std::{
 use axum::{
     Router,
     extract::{ConnectInfo, Request, State},
-    http::{HeaderMap, HeaderValue, header},
+    http::{HeaderMap, HeaderName, HeaderValue, header},
     middleware::{self, Next},
     response::Response,
 };
@@ -48,6 +50,7 @@ use crate::{
     config::{Config, SsoConfig},
     db::Db,
     git::Git,
+    legal::Legal,
     limiter::Limiter,
     live::Hub,
     mail::Mailer,
@@ -60,6 +63,9 @@ use crate::{
 const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; \
     object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+const PERMISSIONS: &str = "camera=(), microphone=(), geolocation=(), payment=(), usb=(), \
+    display-capture=(), browsing-topics=()";
 
 #[derive(Clone)]
 pub struct AppState {
@@ -82,6 +88,8 @@ pub struct AppState {
     pub passwords: bool,
     pub secure_cookie: bool,
     pub plan_changes: bool,
+    /// Who runs the server and on what terms, where they said so.
+    pub legal: Option<Arc<Legal>>,
 }
 
 /// Single sign-on, with what the service said about itself once that was asked.
@@ -125,8 +133,10 @@ impl AppState {
         let sso_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build();
+        let legal = Legal::new(config)?;
         Ok(Self {
-            mail: Arc::new(Mailer::new(config)?),
+            mail: Arc::new(Mailer::new(config, legal.as_ref())?),
+            legal: legal.map(Arc::new),
             sso: config.sso.clone().map(|config| {
                 Arc::new(Sso {
                     config,
@@ -234,6 +244,12 @@ async fn add_headers(State(state): State<AppState>, request: Request, next: Next
     set(header::CONTENT_SECURITY_POLICY, CONTENT_SECURITY_POLICY);
     set(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
     set(header::REFERRER_POLICY, "same-origin");
+    // Nothing here needs any of these, and nobody else may show or load what is ours.
+    set(HeaderName::from_static("permissions-policy"), PERMISSIONS);
+    set(
+        HeaderName::from_static("cross-origin-resource-policy"),
+        "same-origin",
+    );
     if state.secure_cookie {
         set(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000");
     }

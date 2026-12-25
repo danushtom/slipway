@@ -20,8 +20,9 @@ use crate::{
     models::{Invitation, Org, OrgMember, OrgRole},
 };
 
-/// Emails with invitations someone can cause in 15 minutes.
-const INVITATIONS_PER_USER: u32 = 100;
+/// Emails with invitations someone can cause in 15 minutes, and that one address can get.
+const INVITATIONS_PER_USER: u32 = 50;
+const INVITATIONS_PER_ADDRESS: u32 = 3;
 const VALID_FOR_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const GONE: ApiError = ApiError::NotFound("This invitation is no longer valid. Ask for a new one.");
 
@@ -55,6 +56,8 @@ pub struct NewInvitationView {
     invitation: InvitationView,
     /// Shown this once: only its hash is stored.
     token: String,
+    /// Whether it went out by email. If not, someone has to pass on the link.
+    mailed: bool,
 }
 
 /// What the holder of a link sees before signing in.
@@ -147,15 +150,21 @@ pub async fn create(
         audit::note(org.id, &user, "member.invited", &invitation.email),
     ])
     .await?;
-    if state.mail.is_on() {
-        state
-            .limiter
-            .hit(&format!("invite {}", user.id), INVITATIONS_PER_USER)?;
-        mail::send_invitation(&state, &invitation.email, &user.name, &org.name, &token);
+    // Only for people who showed who they are. Otherwise anyone could make an account to send
+    // emails to strangers from this server.
+    let mut mailed = state.mail.is_on() && user.verified;
+    if mailed {
+        let to = &invitation.email;
+        let limiter = &state.limiter;
+        limiter.hit(&format!("invite {}", user.id), INVITATIONS_PER_USER)?;
+        let often = limiter.hit(&format!("invited {to}"), INVITATIONS_PER_ADDRESS);
+        mailed = often.is_ok()
+            && mail::send_invitation(&state, to, &user.name, &org.name, &token).await?;
     }
     let view = NewInvitationView {
         invitation: (&invitation).into(),
         token,
+        mailed,
     };
     Ok((StatusCode::CREATED, Json(view)))
 }

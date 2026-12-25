@@ -24,7 +24,20 @@ pub struct User {
     /// Who they are to the single sign-on service, once they have used it.
     #[serde(default)]
     pub sso: Option<String>,
+    /// The terms they agreed to. Absent where the server has none, or did not then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed: Option<Agreement>,
     pub created_at: DateTime,
+}
+
+/// Someone's yes to the terms, to be able to show it later.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Agreement {
+    /// The day the terms are from, which also names their version.
+    pub date: String,
+    /// Identifies the exact text, which is kept in `legal_texts`.
+    pub text: String,
+    pub at: DateTime,
 }
 
 fn yes() -> bool {
@@ -641,6 +654,7 @@ impl User {
             verified: false,
             mail_me: false,
             sso: None,
+            agreed: None,
             created_at: DateTime::now(),
         }
     }

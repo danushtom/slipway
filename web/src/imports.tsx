@@ -282,6 +282,7 @@ export function PeopleImport({ slug, members, mailed, onClose }: { slug: string;
   const client = useQueryClient();
   type Guest = { email: string; role: OrgRole; position: string };
   const [links] = useState<string[][]>([]);
+  const [silent, setSilent] = useState(0);
   async function plan(rows: Row[]): Promise<Plan<Guest[]>> {
     const data: Guest[] = [];
     const seen = new Set<string>();
@@ -309,7 +310,8 @@ export function PeopleImport({ slug, members, mailed, onClose }: { slug: string;
         const total = data.length;
         try {
           for (let next = data[0]; next; next = data[0]) {
-            const { email, token } = await api.invite(slug, next);
+            const { email, token, mailed: sent } = await api.invite(slug, next);
+            if (!sent) setSilent((count) => count + 1);
             links.push([email, `${window.location.origin}/join/${token}`]);
             data.shift();
             onProgress(1 - data.length / total);
@@ -319,7 +321,7 @@ export function PeopleImport({ slug, members, mailed, onClose }: { slug: string;
         }
         return (
           <div className="flex flex-wrap items-center gap-3">
-            <p className="min-w-60 flex-1 text-muted-foreground">{mailed ? "The emails are on their way. You can also pass the links on yourself." : "Send everyone their link."} They are shown only now, and work once, within 7 days.</p>
+            <p className="min-w-60 flex-1 text-muted-foreground">{!mailed || silent === links.length ? "Send everyone their link." : silent > 0 ? `The emails are on their way, but for ${silent} that could not be sent. Pass those links on yourself.` : "The emails are on their way. You can also pass the links on yourself."} They are shown only now, and work once, within 7 days.</p>
             <Button variant="outline" onClick={() => saveText(`\uFEFF${[["Email", "Link"], ...links].map(csvLine).join("")}`, "invitations.csv")}>Save the links</Button>
           </div>
         );

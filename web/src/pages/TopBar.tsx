@@ -34,7 +34,7 @@ function OrgSwitcher({ current }: { current: string }) {
   const navigate = useNavigate();
   const orgs = useQuery({ queryKey: ["orgs"], queryFn: api.orgs });
   const badge = (name: string) => (
-    <span aria-hidden="true" className="inline-grid size-5 shrink-0 place-items-center rounded-md bg-primary/10 text-xs font-semibold text-primary">{name[0]?.toUpperCase()}</span>
+    <span aria-hidden="true" data-letter={name[0]?.toUpperCase()} className="inline-grid size-5 shrink-0 place-items-center rounded-md bg-primary/10 text-xs font-semibold text-primary before:content-[attr(data-letter)]" />
   );
   return (
     <SearchSelect
@@ -66,6 +66,7 @@ export function TopBar({ me, org, children }: { me: User; org?: string; children
   const [editing, setEditing] = useState(false);
   const [tokens, setTokens] = useState(false);
   const signOut = useSignOut();
+  const settings = useServerSettings().data;
   return (
     <header className="flex min-h-12 flex-wrap items-center gap-x-4 border-b px-4 text-sm max-lg:gap-x-3 max-sm:gap-x-2">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:rounded-md focus:bg-background focus:px-3 focus:py-2 focus:shadow-md">Skip to content</a>
@@ -77,7 +78,7 @@ export function TopBar({ me, org, children }: { me: User; org?: string; children
       <div className="ml-auto flex items-center gap-2 max-sm:gap-1">
         <NotificationBell />
         <DropdownMenu>
-          <DropdownMenuTrigger aria-label="Your account" className="grid rounded-full transition duration-150 outline-none hover:ring-3 hover:ring-primary/20 active:scale-95 focus-visible:ring-3 focus-visible:ring-ring/50">
+          <DropdownMenuTrigger aria-label={`Your account, ${me.name}`} className="grid rounded-full transition duration-150 outline-none hover:ring-3 hover:ring-primary/20 active:scale-95 focus-visible:ring-3 focus-visible:ring-ring/50">
             <Person person={me} />
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
@@ -89,6 +90,7 @@ export function TopBar({ me, org, children }: { me: User; org?: string; children
             <DropdownMenuItem onSelect={() => setEditing(true)}>Your profile</DropdownMenuItem>
             <DropdownMenuItem asChild><Link to="/ai">AI apps</Link></DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setTokens(true)}>Access tokens</DropdownMenuItem>
+            <DropdownMenuItem asChild><Link to="/legal">{settings?.legal ? "Terms and privacy" : "Open source"}</Link></DropdownMenuItem>
             <DropdownMenuItem disabled={signOut.isPending} onSelect={() => signOut.mutate()}>Sign out</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

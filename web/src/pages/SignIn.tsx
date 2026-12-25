@@ -1,12 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { useLocation, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "../api";
 import { useTitle } from "../hooks";
 import { ErrorText, Field } from "../ui";
+import { AgreeBox } from "./Agree";
 
 export function useServerSettings() {
   return useQuery({ queryKey: ["settings"], queryFn: api.settings, staleTime: 5 * 60_000 });
@@ -14,8 +15,10 @@ export function useServerSettings() {
 
 /** A small page in the middle of the screen, for before anyone is signed in. */
 export function Front({ title, children }: { title: string; children: ReactNode }) {
+  const legal = useServerSettings().data?.legal;
+  const link = "rounded-sm underline-offset-2 hover:text-foreground hover:underline";
   return (
-    <main className="grid min-h-dvh place-items-center p-4">
+    <main className="grid min-h-dvh grid-rows-[1fr_auto] place-items-center gap-6 p-4">
       <div className="grid w-full max-w-sm animate-in gap-6 duration-300 fade-in-0 slide-in-from-bottom-2">
         <div className="grid justify-items-center gap-3 text-center">
           <img src="/mark.svg" alt="" className="size-9" />
@@ -23,6 +26,10 @@ export function Front({ title, children }: { title: string; children: ReactNode 
         </div>
         {children}
       </div>
+      <footer className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        {legal && <><Link className={link} to="/legal/terms">Terms</Link><Link className={link} to="/legal/privacy">Privacy</Link><Link className={link} to="/legal/contact">Contact</Link></>}
+        <Link className={link} to="/legal/licences">Open source</Link>
+      </footer>
     </main>
   );
 }
@@ -44,7 +51,7 @@ export function SignIn({ invitation: token }: { invitation?: string }) {
   useTitle(joining ? "Create account" : "Sign in");
   const submit = useMutation({
     mutationFn: (body: { name: string; email: string; password: string }) =>
-      joining ? api.signUp({ ...body, invitation: token }) : api.signIn({ email: body.email, password: body.password }),
+      joining ? api.signUp({ ...body, invitation: token, agreed: settings?.legal?.date }) : api.signIn({ email: body.email, password: body.password }),
     onSuccess: (user) => client.setQueryData(["me"], user),
   });
 
@@ -89,6 +96,7 @@ export function SignIn({ invitation: token }: { invitation?: string }) {
               autoComplete={joining ? "new-password" : "current-password"}
             />
           </Field>
+          {joining && settings?.legal && <AgreeBox />}
           {submit.isError && <ErrorText>{submit.error.message}</ErrorText>}
           <Button type="submit" size="lg" pending={submit.isPending}>{joining ? "Create account" : "Sign in"}</Button>
           {!joining && settings?.mail && <Button variant="link" className="h-auto justify-self-center p-0 text-muted-foreground" onClick={() => change("forgot")}>Forgot your password?</Button>}

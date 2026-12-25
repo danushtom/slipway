@@ -54,6 +54,8 @@ export interface Me extends User {
   verified: boolean;
   mail_me: boolean;
   has_password: boolean;
+  /** The date of the terms they agreed to. */
+  agreed: string | null;
 }
 
 export interface ServerSettings {
@@ -64,6 +66,8 @@ export interface ServerSettings {
   mail: boolean;
   /** Address that AI apps connect to. */
   mcp: string;
+  /** Who runs the server and since when their terms are valid, where they said so. */
+  legal: { name: string; address: string; email: string; officer: string; date: string } | null;
 }
 
 export interface Member extends User {
@@ -401,11 +405,11 @@ export const api = {
   confirmEmail: (token: string) => request<void>("POST", "/auth/confirm", { token }),
   sendConfirmation: () => request<void>("POST", "/me/confirm"),
   updateMe: (body: { name?: string; mail_me?: boolean }) => request<Me>("PATCH", "/me", body),
-  signUp: (body: { name: string; email: string; password: string; invitation?: string }) =>
+  signUp: (body: { name: string; email: string; password: string; invitation?: string; agreed?: string }) =>
     request<Me>("POST", "/auth/signup", body),
   signIn: (body: { email: string; password: string }) => request<Me>("POST", "/auth/login", body),
   signOut: () => request<void>("POST", "/auth/logout"),
-  changePassword: (body: { current: string; new: string }) => request<void>("POST", "/me/password", body),
+  changePassword: (body: { current: string; new: string; everything: boolean }) => request<void>("POST", "/me/password", body),
   tokens: () => request<AccessToken[]>("GET", "/me/tokens"),
   createToken: (body: { name: string; can_write: boolean; days: number | null }) => request<AccessToken & { token: string }>("POST", "/me/tokens", body),
   deleteToken: (id: string) => request<void>("DELETE", `/me/tokens/${id}`),
@@ -422,7 +426,7 @@ export const api = {
   removeOrgMember: (slug: string, id: string) => request<void>("DELETE", `${orgAt(slug)}/members/${id}`),
   invitations: (slug: string) => request<Invitation[]>("GET", `${orgAt(slug)}/invitations`),
   invite: (slug: string, body: { email: string; role: OrgRole; position?: string }) =>
-    request<Invitation & { token: string }>("POST", `${orgAt(slug)}/invitations`, body),
+    request<Invitation & { token: string; mailed: boolean }>("POST", `${orgAt(slug)}/invitations`, body),
   revokeInvitation: (slug: string, id: string) => request<void>("DELETE", `${orgAt(slug)}/invitations/${id}`),
   invitation: (token: string) => request<InvitationPreview>("GET", `/invitations/${encodeURIComponent(token)}`),
   acceptInvitation: (token: string) => request<{ slug: string }>("POST", `/invitations/${encodeURIComponent(token)}/accept`),

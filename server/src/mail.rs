@@ -10,7 +10,10 @@ use std::{
 use futures_util::TryStreamExt;
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
-    message::{Mailbox, MultiPart},
+    message::{
+        Mailbox, MultiPart,
+        header::{Header, HeaderName, HeaderValue},
+    },
 };
 use mongodb::bson::{DateTime, doc, oid::ObjectId};
 
@@ -18,7 +21,9 @@ use crate::{
     AppState,
     auth::{digest, new_token},
     config::Config,
-    error::ApiResult,
+    db::{MAIL_STOPS, Op, USERS},
+    error::{ApiResult, bad},
+    legal::Legal,
     models::{MailToken, Notification, Purpose, Reason, User},
 };
 
@@ -39,17 +44,53 @@ pub struct Letter {
     pub subject: String,
     pub text: String,
     html: String,
+    /// Address that ends such emails, for the button that mail programs show.
+    pub stop: Option<String>,
 }
 
 pub struct Mailer {
     way: Way,
     from: String,
+    /// Says at the end of every email who sends it.
+    foot: String,
     /// Address of this server, for links.
     pub base: String,
 }
 
+/// Lets mail programs offer to unsubscribe, with one click (RFC 8058).
+#[derive(Clone)]
+struct Unsubscribe(String);
+#[derive(Clone)]
+struct OneClick;
+
+type Unreadable = Box<dyn std::error::Error + Send + Sync>;
+
+impl Header for Unsubscribe {
+    fn name() -> HeaderName {
+        HeaderName::new_from_ascii_str("List-Unsubscribe")
+    }
+    fn parse(text: &str) -> Result<Self, Unreadable> {
+        Ok(Self(text.trim_matches(['<', '>']).into()))
+    }
+    fn display(&self) -> HeaderValue {
+        HeaderValue::new(Self::name(), format!("<{}>", self.0))
+    }
+}
+
+impl Header for OneClick {
+    fn name() -> HeaderName {
+        HeaderName::new_from_ascii_str("List-Unsubscribe-Post")
+    }
+    fn parse(_: &str) -> Result<Self, Unreadable> {
+        Ok(Self)
+    }
+    fn display(&self) -> HeaderValue {
+        HeaderValue::new(Self::name(), "List-Unsubscribe=One-Click".into())
+    }
+}
+
 impl Mailer {
-    pub fn new(config: &Config) -> Result<Self, String> {
+    pub fn new(config: &Config, legal: Option<&Legal>) -> Result<Self, String> {
         let way = match config.smtp_url.as_deref() {
             None => Way::Off,
             Some("test:") => Way::Kept(Mutex::default()),
@@ -66,6 +107,10 @@ impl Mailer {
         Ok(Self {
             way,
             from: config.mail_from.clone(),
+            foot: legal.map_or_else(
+                || "Slipway".into(),
+                |legal| format!("Slipway, run by {}, {}", legal.name, legal.address),
+            ),
             base: config.base_url.clone(),
         })
     }
@@ -100,10 +145,13 @@ impl Mailer {
                 let to: Mailbox = letter.to.parse().map_err(|e| format!("{e}"))?;
                 let body =
                     MultiPart::alternative_plain_html(letter.text.clone(), letter.html.clone());
-                let message = Message::builder()
+                let mut message = Message::builder()
                     .from(from)
                     .to(to)
                     .subject(&letter.subject);
+                if let Some(stop) = &letter.stop {
+                    message = message.header(Unsubscribe(stop.clone())).header(OneClick);
+                }
                 let message = message.multipart(body).map_err(|e| e.to_string())?;
                 smtp.send(message)
                     .await
@@ -137,21 +185,85 @@ fn letter(to: &str, subject: &str, lines: &[String], button: Option<(&str, &str)
             escape(label),
         ));
     }
-    text.push_str("\n\nSlipway\n");
     Letter {
         to: to.to_owned(),
         // A line break in a subject could smuggle in other headers.
         subject: subject.replace(['\r', '\n'], " "),
         text,
-        html: format!(
-            "<div style=\"font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;\
-             color:#111;max-width:34rem\">{html}<p style=\"color:#777\">Slipway</p></div>"
-        ),
+        html,
+        stop: None,
     }
 }
 
-/// Sends in the background and tries a few times. Whoever caused it does not wait.
+/// Adds who sends it and, if there is a way to end such emails, the link for that.
+fn finished(mut letter: Letter, foot: &str, page: Option<&str>) -> Letter {
+    letter.text.push_str(&format!("\n\n{foot}\n"));
+    let mut foot = escape(foot);
+    if let Some(page) = page {
+        letter
+            .text
+            .push_str(&format!("No more of these emails:\n{page}\n"));
+        let link = escape(page);
+        foot.push_str(&format!(
+            "<br><a href=\"{link}\" style=\"color:#666\">No more of these emails</a>"
+        ));
+    }
+    letter.html = format!(
+        "<div style=\"font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;\
+         color:#111;max-width:34rem\">{}<p style=\"color:#666;font-size:13px\">{foot}</p></div>",
+        letter.html
+    );
+    letter
+}
+
+/// Where a token for ending emails belongs, so that no other secret can be used as one.
+const STOPPING: &str = "emails to this address";
+
+/// Whether someone asked for no more emails to an address.
+async fn is_stopped(state: &AppState, address: &str) -> ApiResult<bool> {
+    let this = doc! { "_id": digest(address) };
+    Ok(state.db.mail_stops().find_one(this).await?.is_some())
+}
+
+/// Ends news and invitations by email for whoever holds the link from one of them.
+pub async fn stop(state: &AppState, token: &str) -> ApiResult<()> {
+    let wrong = || bad("This link is not complete. Open it from the email again.");
+    let sealed = hex::decode(token).map_err(|_| wrong())?;
+    let address = state.vault.unlock(&sealed, STOPPING).map_err(|_| wrong())?;
+    let id = digest(&address);
+    let stop = doc! { "_id": &id, "at": DateTime::now() };
+    let off = doc! { "$set": { "mail_me": false } };
+    let ops = [
+        Op::DeleteMany(MAIL_STOPS, doc! { "_id": &id }),
+        Op::Insert(MAIL_STOPS, stop),
+        Op::UpdateMany(USERS, doc! { "email": address }, off),
+    ];
+    state.db.write_all(&ops).await
+}
+
+/// Forgets that an address wanted no emails, when its owner wants them again.
+pub async fn resume(state: &AppState, address: &str) -> ApiResult<()> {
+    let this = doc! { "_id": digest(address) };
+    state.db.mail_stops().delete_one(this).await?;
+    Ok(())
+}
+
+/// As `send`, for emails that people can do without. They come with a way to end them.
+fn send_optional(state: &AppState, mut letter: Letter) -> ApiResult<()> {
+    let token = hex::encode(state.vault.lock(&letter.to, STOPPING)?);
+    let page = format!("{}/stop-mail/{token}", state.mail.base);
+    letter.stop = Some(format!("{}/api/mail/stop/{token}", state.mail.base));
+    let letter = finished(letter, &state.mail.foot, Some(&page));
+    send_finished(&state.mail, letter);
+    Ok(())
+}
+
 fn send(mailer: &Arc<Mailer>, letter: Letter) {
+    send_finished(mailer, finished(letter, &mailer.foot, None));
+}
+
+/// Sends in the background and tries a few times. Whoever caused it does not wait.
+fn send_finished(mailer: &Arc<Mailer>, letter: Letter) {
     let mailer = mailer.clone();
     tokio::spawn(async move {
         for wait in [2, 15, 60, 0] {
@@ -221,17 +333,61 @@ pub async fn send_confirmation(state: &AppState, user: &User) -> ApiResult<()> {
     Ok(())
 }
 
-pub fn send_invitation(state: &AppState, to: &str, from: &str, org: &str, token: &str) {
+/// A name that someone chose, for an email to someone who does not know them. Mail programs
+/// make links out of what looks like an address, which would be an open door for spam.
+fn tame(name: &str) -> String {
+    let mut tame = String::new();
+    let mut letters = name.chars().filter(|c| !c.is_control()).peekable();
+    while let Some(c) = letters.next() {
+        match c {
+            '/' | '\\' | '@' => tame.push(' '),
+            c => tame.push(c),
+        }
+        if c == '.' && letters.peek().is_some_and(|next| next.is_alphanumeric()) {
+            tame.push(' ');
+        }
+    }
+    tame
+}
+
+/// Emails an invitation, unless the address wants none. Says whether it did.
+pub async fn send_invitation(
+    state: &AppState,
+    to: &str,
+    from: &str,
+    org: &str,
+    token: &str,
+) -> ApiResult<bool> {
+    if is_stopped(state, to).await? {
+        return Ok(false);
+    }
     let link = format!("{}/join/{token}", state.mail.base);
+    let (from, org) = (tame(from), tame(org));
     let lines = [
         format!("{from} invited you to join {org} on Slipway."),
-        "The invitation is only for this email address, and works for 7 days.".into(),
+        "The invitation is only for this email address, and works for 7 days. If you don't know \
+         them, ignore this email. Nothing happens then."
+            .into(),
     ];
     let subject = format!("{from} invited you to {org}");
-    send(
-        &state.mail,
-        letter(to, &subject, &lines, Some(("Accept the invitation", &link))),
-    );
+    let letter = letter(to, &subject, &lines, Some(("Accept the invitation", &link)));
+    send_optional(state, letter)?;
+    Ok(true)
+}
+
+/// Says that an account is gone, in case it was not its owner who deleted it.
+pub fn send_farewell(state: &AppState, user: &User) {
+    if !state.mail.is_on() || !user.verified {
+        return;
+    }
+    let lines = [
+        format!("Hello {},", user.name),
+        "Your account was deleted, and your details with it. If that was not you, answer this \
+         email or write to whoever runs this server."
+            .into(),
+    ];
+    let letter = letter(&user.email, "Your account was deleted", &lines, None);
+    send(&state.mail, letter);
 }
 
 fn sentence(n: &Notification) -> String {
@@ -320,7 +476,6 @@ pub async fn send_news(state: &AppState, leave_be: Duration) -> ApiResult<()> {
         if news.len() > 20 {
             lines.push(format!("And {} more.", news.len() - 20));
         }
-        lines.push("You can turn these emails off in your profile.".into());
         let first = &news[0];
         let place = first.path.replacen('/', "/p/", 1);
         let page = first
@@ -331,22 +486,15 @@ pub async fn send_news(state: &AppState, leave_be: Duration) -> ApiResult<()> {
             1 => format!("{}/o/{place}/{page}", state.mail.base),
             _ => state.mail.base.clone(),
         };
-        send(
-            &state.mail,
-            letter(
-                &user.email,
-                &subject,
-                &lines,
-                Some(("Open in Slipway", &link)),
-            ),
-        );
+        let button = Some(("Open in Slipway", link.as_str()));
+        send_optional(state, letter(&user.email, &subject, &lines, button))?;
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::letter;
+    use super::{letter, tame};
 
     #[test]
     fn letters_cannot_be_abused() {
@@ -360,5 +508,11 @@ mod tests {
         assert_eq!(letter.subject, "Hi  Bcc: all@b.c");
         assert!(letter.html.contains("&lt;script&gt;") && letter.html.contains("a=&quot;b"));
         assert!(letter.text.contains("Go:\nhttp://x/?a=\"b"));
+        // Nothing that a mail program would turn into a link.
+        assert_eq!(
+            tame("Win at https://evil.com/x"),
+            "Win at https:  evil. com x"
+        );
+        assert_eq!(tame("J. R. Smith Jr."), "J. R. Smith Jr.");
     }
 }

@@ -136,22 +136,31 @@ Done when: two users can plan a sprint and move work across the board, and the A
   See [AI.md](AI.md)
 - Positions of people, such as Developer
 
+### 9. Ready for strangers (built)
+- Terms, privacy policy, data processing agreement and contact page, filled from the server's
+  settings. People agree when they sign up, and again when the terms change. See [LEGAL.md](LEGAL.md)
+- People can take a copy of their data and delete their account, and end emails with one click
+- A new password after a reset ends every other way into the account
+- A public server is closed unless it is told otherwise, and says who runs it
+- A list of all open source parts and their licences
+
 ### Open
 - Connecting GitHub, for teams that keep their code there
 - Taking payment for plans. Needs an account with a payment provider, and prices
 - More than one server process at a time: limits are counted in memory, and repositories are
   in a folder of one machine
 - Package feeds for more tools than npm
+- A second step when signing in with a password. Until then, single sign-on can ask for one
 - A stronger wall around pipeline jobs, such as a fresh virtual machine for each, before
   strangers may use the same runners
 
 ## Layout
 
 ```
-server/   Rust API (routes, models, auth, database, Git)
+server/   Rust API (routes, models, auth, database, Git) and the legal texts
 runner/   Program that carries out pipeline jobs
 web/      React interface
 deploy/   HTTPS proxy settings and the backup script
-scripts/  Sample data
-docs/     This plan, deployment, pipelines and AI apps
+scripts/  Sample data and the list of licences
+docs/     This plan, deployment, the law, pipelines and AI apps
 ```

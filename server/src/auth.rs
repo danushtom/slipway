@@ -114,7 +114,12 @@ pub async fn end_session(state: &AppState, headers: &HeaderMap) -> ApiResult<Str
     if let Some(id) = session_id(headers) {
         state.db.sessions().delete_one(doc! { "_id": id }).await?;
     }
-    Ok(cookie("", 0, state.secure_cookie))
+    Ok(no_session(state))
+}
+
+/// The `Set-Cookie` value that makes a browser forget its session.
+pub fn no_session(state: &AppState) -> String {
+    cookie("", 0, state.secure_cookie)
 }
 
 fn cookie(value: &str, max_age: u64, secure: bool) -> String {

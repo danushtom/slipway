@@ -4,6 +4,7 @@ import type { ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useMatch } from "react-router";
 import { ApiError, api } from "./api";
 import { Button } from "./components/ui/button";
+import { Agree } from "./pages/Agree";
 import { useLeaveWarning } from "./hooks";
 import { useLive } from "./live";
 import { ListSkeletons, Loading } from "./loading";
@@ -18,7 +19,8 @@ import { OrgShell } from "./pages/OrgShell";
 import { People } from "./pages/People";
 import { ProjectShell } from "./pages/ProjectShell";
 import { Projects } from "./pages/Projects";
-import { SignIn } from "./pages/SignIn";
+import { SignIn, useServerSettings } from "./pages/SignIn";
+import { StopMail } from "./pages/StopMail";
 import { Sprints } from "./pages/Sprints";
 
 /** Pages that are fetched only when someone first opens one of them. */
@@ -49,6 +51,7 @@ const testsPage = (name: keyof typeof import("./pages/tests")) => later(() => im
 const TESTS = { shell: testsPage("TestsShell"), cases: testsPage("Cases"), runs: testsPage("TestRuns"), run: testsPage("TestRunPage") };
 
 const Connect = lazy(() => import("./pages/Connect").then((all) => ({ default: all.Connect })));
+const Legal = lazy(() => import("./pages/Legal").then((all) => ({ default: all.Legal })));
 const AiApps = lazy(() => import("./pages/AiApps").then((all) => ({ default: all.AiApps })));
 
 export function App() {
@@ -56,6 +59,9 @@ export function App() {
   const invitation = useMatch("/join/:token")?.params.token;
   const reset = useMatch("/reset/:token")?.params.token;
   const confirm = useMatch("/confirm/:token")?.params.token;
+  const stop = useMatch("/stop-mail/:token")?.params.token;
+  const legal = useMatch("/legal/:page?");
+  const settings = useServerSettings();
   const me = useQuery({
     queryKey: ["me"],
     queryFn: () =>
@@ -68,7 +74,10 @@ export function App() {
 
   useLive(!!me.data);
 
-  if (me.isPending) {
+  // These are for everyone, signed in or not.
+  if (legal) return <Suspense><Routes><Route path="legal/:page?" element={<Legal />} /></Routes></Suspense>;
+  if (stop) return <StopMail token={stop} />;
+  if (me.isPending || (me.data && settings.isPending)) {
     return (
       <Loading className="grid min-h-dvh place-items-center">
         <img src="/mark.svg" alt="" className="size-9 animate-pulse motion-reduce:animate-none" />
@@ -87,6 +96,8 @@ export function App() {
   if (reset) return <ResetPassword token={reset} />;
   if (confirm) return <ConfirmEmail token={confirm} />;
   if (!me.data) return <SignIn key={invitation} invitation={invitation} />;
+  const terms = settings.data?.legal?.date;
+  if (terms && me.data.agreed !== terms) return <Agree me={me.data} date={terms} />;
 
   return (
     <Routes>

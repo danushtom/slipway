@@ -66,6 +66,9 @@ the interface show at once.
 | Interface types and build | `npm run build` in `web/` |
 | Interface lint and tests | `npm run lint` and `npm test` in `web/` |
 
+After adding or updating packages, run `node scripts/licences.mjs`. It writes the list of open
+source parts that everyone gets to see.
+
 ## Updating
 
 The server upgrades an existing database by itself when it starts. Back it up first, for
@@ -85,3 +88,6 @@ Use the Docker setup in [docs/DEPLOY.md](docs/DEPLOY.md), which takes care of HT
 sign-up, backups and a database that nobody else can reach. If you set it up another way, go
 through the settings there first: started without any, the server is open to everyone who can
 reach it, and is meant for one computer.
+
+Letting other people in makes you responsible for them. [docs/LEGAL.md](docs/LEGAL.md) says what
+Slipway does about that by itself, and what only you can do.

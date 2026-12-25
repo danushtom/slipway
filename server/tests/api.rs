@@ -25,6 +25,8 @@ use tower::{Layer, ServiceExt};
 
 #[path = "api/ai.rs"]
 mod ai;
+#[path = "api/own.rs"]
+mod own;
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -332,6 +334,7 @@ where
         private_hooks: false,
         rate_limit: 10_000,
         secure_cookie: false,
+        operator: None,
     };
     change(&mut config);
     let db = Db::connect(&config.mongo_uri, &config.db_name)

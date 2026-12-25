@@ -70,6 +70,10 @@ pub const KEPT: &str = "kept";
 pub const USERS: &str = "users";
 pub const SESSIONS: &str = "sessions";
 pub const PHOTOS: &str = "photos";
+/// People who deleted their account, until their name is out of what others keep.
+pub const PARTINGS: &str = "partings";
+/// Addresses that want no more emails, as hashes.
+pub const MAIL_STOPS: &str = "mail_stops";
 
 const TXN_ATTEMPTS: u32 = 12;
 const DAY: Duration = Duration::from_secs(60 * 60 * 24);
@@ -237,6 +241,16 @@ impl Db {
     }
     pub fn code_links(&self) -> Collection<Document> {
         self.raw(CODE_LINKS)
+    }
+    /// Every version of the terms and the privacy policy that was shown here.
+    pub fn legal_texts(&self) -> Collection<Document> {
+        self.raw("legal_texts")
+    }
+    pub fn partings(&self) -> Collection<Document> {
+        self.raw(PARTINGS)
+    }
+    pub fn mail_stops(&self) -> Collection<Document> {
+        self.raw(MAIL_STOPS)
     }
     pub fn sprint_log(&self) -> Collection<Document> {
         self.raw(SPRINT_LOG)
@@ -702,13 +716,76 @@ impl Db {
         }
     }
 
-    /// Finishes what a stopped server left undone: deleted projects that still have
-    /// contents, workflow changes that have not reached every item, and stored files that no
-    /// item refers to.
+    /// Changes all that fit, outside of any transaction. For work that can be done again.
+    pub async fn change_many(
+        &self,
+        name: &str,
+        filter: Document,
+        update: Document,
+    ) -> ApiResult<()> {
+        self.raw(name).update_many(filter, update).await?;
+        Ok(())
+    }
+
+    /// Replaces a person's name where it stands inside of other records of a project: in the
+    /// history of items and in the results of test runs.
+    pub async fn rename_inside(&self, project: ObjectId, from: &str, to: &str) -> ApiResult<()> {
+        let mut after = ObjectId::from_bytes([0; 12]);
+        loop {
+            let filter = doc! { "project_id": project, "_id": { "$gt": after } };
+            let items = self
+                .raw(ITEMS)
+                .find(filter)
+                .sort(doc! { "_id": 1 })
+                .projection(doc! { "_id": 1 })
+                .limit(1000)
+                .await?;
+            let items: Vec<Document> = items.try_collect().await?;
+            let ids = items.iter().filter_map(|d| d.get_object_id("_id").ok());
+            let ids: Vec<ObjectId> = ids.collect();
+            let Some(last) = ids.last() else { break };
+            after = *last;
+            for side in ["from", "to"] {
+                let named = doc! { "field": "assignee", side: from };
+                self.raw(ACTIVITY)
+                    .update_many(
+                        doc! { "item_id": { "$in": &ids }, "changes": { "$elemMatch": named } },
+                        doc! { "$set": { format!("changes.$[one].{side}"): to } },
+                    )
+                    .array_filters([doc! { "one.field": "assignee", format!("one.{side}"): from }])
+                    .await?;
+            }
+        }
+        self.raw(TEST_RUNS)
+            .update_many(
+                doc! { "project_id": project, "results.by_name": from },
+                doc! { "$set": { "results.$[one].by_name": to } },
+            )
+            .array_filters([doc! { "one.by_name": from }])
+            .await?;
+        Ok(())
+    }
+
+    pub async fn parting_done(&self, id: ObjectId) -> ApiResult<()> {
+        self.raw(PARTINGS).delete_one(doc! { "_id": id }).await?;
+        Ok(())
+    }
+
+    /// Finishes what a stopped server left undone: deleted projects and accounts, workflow
+    /// changes that have not reached every item, and stored files that no item refers to.
     pub async fn clean_up(&self, git: &Git) -> ApiResult<()> {
         let left: Vec<Document> = self.raw(PURGES).find(doc! {}).await?.try_collect().await?;
         for id in left.iter().filter_map(|d| d.get_object_id("_id").ok()) {
             self.purge_project(git, id).await?;
+        }
+        let gone: Vec<Document> = self
+            .raw(PARTINGS)
+            .find(doc! {})
+            .await?
+            .try_collect()
+            .await?;
+        for parting in &gone {
+            crate::leaving::forget(self, parting).await?;
         }
         let unsettled: Vec<Project> = self
             .projects()

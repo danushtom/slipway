@@ -13,7 +13,8 @@ mod invitations;
 mod items;
 mod notifications;
 pub mod oauth;
-mod orgs;
+pub mod orgs;
+mod own;
 mod packages;
 mod pages;
 mod photos;
@@ -200,6 +201,12 @@ pub fn router() -> Router<AppState> {
             get(packages::list).delete(packages::remove),
         )
         .route("/settings", get(accounts::settings))
+        .route("/legal", get(own::legal))
+        .route("/mail/stop/{token}", post(own::stop_mail))
+        .route("/me/agree", post(own::agree))
+        .route("/me/leaving", get(own::leaving))
+        .route("/me/delete", post(own::delete))
+        .route("/me/export", get(own::export))
         .route("/auth/forgot", post(accounts::forgot_password))
         .route("/auth/reset", post(accounts::reset_password))
         .route("/auth/confirm", post(accounts::confirm))

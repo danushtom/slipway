@@ -311,6 +311,8 @@ async fn person(state: &AppState, claims: Claims, trust_email: bool) -> ApiResul
         verified: true,
         mail_me: true,
         sso: Some(subject),
+        // They are asked right after they come back.
+        agreed: None,
         created_at: DateTime::now(),
     };
     db.users().insert_one(&user).await?;

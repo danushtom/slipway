@@ -130,14 +130,14 @@ impl Feed {
 }
 
 /// The organisations and projects a user can open, by id, with their addresses.
-struct Reach {
+pub struct Reach {
     user_id: ObjectId,
     orgs: HashMap<ObjectId, String>,
-    projects: HashMap<ObjectId, String>,
+    pub projects: HashMap<ObjectId, String>,
 }
 
 impl Reach {
-    async fn load(db: &Db, user_id: ObjectId) -> ApiResult<Self> {
+    pub async fn load(db: &Db, user_id: ObjectId) -> ApiResult<Self> {
         let orgs: Vec<Org> = db
             .orgs()
             .find(doc! { "members.user_id": user_id })

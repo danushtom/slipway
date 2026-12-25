@@ -64,8 +64,9 @@ export function Person(props: { person: Pick<User, "name" | "photo"> | null; siz
   return (
     <Avatar title={name} className={SIZES[props.size ?? "sm"]}>
       {photo && <AvatarImage src={photo} alt={name} />}
-      <AvatarFallback className="text-[0.7em]">
-        <span aria-hidden="true">{initials.toUpperCase()}</span>
+      <AvatarFallback className="text-[0.7em] text-neutral-600">
+        {/* As a decoration, so that voice control goes by the name. */}
+        <span aria-hidden="true" data-initials={initials.toUpperCase()} className="before:content-[attr(data-initials)]" />
         <span className="sr-only">{name}</span>
       </AvatarFallback>
     </Avatar>

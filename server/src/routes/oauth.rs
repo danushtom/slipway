@@ -648,8 +648,11 @@ pub struct Revocation {
 /// Lets an app disconnect itself.
 pub async fn revoke(
     State(state): State<AppState>,
+    extensions: Extensions,
     Form(ask): Form<Revocation>,
 ) -> Result<StatusCode, Refusal> {
+    let from = format!("connect {}", source(&extensions));
+    state.limiter.hit(&from, TOKENS_PER_SOURCE)?;
     let this = doc! { "_id": digest(&ask.token) };
     if let Some(token) = state.db.connection_tokens().find_one(this).await? {
         state.db.write_all(&end(token.connection_id)).await?;

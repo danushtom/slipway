@@ -10,7 +10,9 @@ docker compose up -d --build
 ```
 
 Open `https://your-domain` and create the first account. After that, people need an
-invitation, unless you set `SLIPWAY_SIGN_UP=open`.
+invitation, unless you set `SLIPWAY_SIGN_UP=open`. That also takes your name, address and email
+address, as people have to see who runs the server. [LEGAL.md](LEGAL.md) says what else the law
+asks of you.
 
 | Service | What it does |
 |---|---|
@@ -56,7 +58,8 @@ Try this once before you need it.
 ## Email
 
 Set `SLIPWAY_SMTP_URL` and `SLIPWAY_MAIL_FROM`. Without them, invitations are links to pass
-on by hand, and someone who forgot their password needs you:
+on by hand, and someone who forgot their password needs you. Invitations are only emailed for people who
+confirmed their own address:
 
 ```sh
 docker compose exec slipway slipway reset-password someone@example.com
@@ -87,15 +90,19 @@ service from then on. New people still need an invitation where sign-up is not o
 | `SLIPWAY_DATA_DIR` | `data` | Folder for repositories and the key for secrets |
 | `SLIPWAY_WEB_DIR` | `web/dist` | Folder with the built interface |
 | `SLIPWAY_SECRET_KEY` | made on the first start | Key for secrets, as 64 hexadecimal digits |
-| `SLIPWAY_SECURE_COOKIE` | `false` | `true` when served over HTTPS |
+| `SLIPWAY_SECURE_COOKIE` | `true` with an `https://` address | Sends the session cookie over HTTPS only |
 | `SLIPWAY_BEHIND_PROXY` | `false` | `true` when a proxy adds `X-Forwarded-For`. Never without one |
-| `SLIPWAY_SIGN_UP` | `open` | `invited` asks new people for an invitation |
+| `SLIPWAY_SIGN_UP` | `open` on your own computer or network, otherwise `invited` | `invited` asks new people for an invitation |
 | `SLIPWAY_PASSWORDS` | `on` | `off` leaves single sign-on as the only way in |
-| `SLIPWAY_PLAN_CHANGES` | `open` | `closed` stops owners from switching plan themselves |
+| `SLIPWAY_PLAN_CHANGES` | `open` on your own computer or network, otherwise `closed` | `closed` stops owners from switching plan themselves |
 | `SLIPWAY_RATE_LIMIT` | `10000` | Requests one person may make in 15 minutes |
 | `SLIPWAY_SMTP_URL`, `SLIPWAY_MAIL_FROM` | | How to send email, and from whom |
 | `SLIPWAY_SSO_NAME`, `_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_TRUST_EMAIL` | | Single sign-on |
 | `SLIPWAY_PRIVATE_HOOKS` | `false` | `true` lets webhooks call addresses in the server's own network, and AI apps describe themselves there |
+
+| `SLIPWAY_LEGAL_NAME`, `_ADDRESS`, `_EMAIL`, `_COUNTRY`, `_OFFICER`, `_HELPERS` | | Who runs the server, for the terms and the privacy policy. See [LEGAL.md](LEGAL.md) |
+| `SLIPWAY_LEGAL_DIR`, `SLIPWAY_LEGAL_DATE` | built-in texts and their date | Texts of your own, and since when they are valid |
+| `SLIPWAY_BACKUPS` | `14` | How many days backups are kept. The privacy policy says so |
 
 The compose file sets the first ones itself and closes sign-up and plan changes.
 

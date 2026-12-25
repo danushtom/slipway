@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api } from "../api";
 import type { Me, User } from "../api";
+import { OwnData } from "../OwnData";
 import { changeNow } from "../pending";
 import { preparePhoto } from "../photo";
 import { ErrorText, Field, Modal, Person } from "../ui";
@@ -15,7 +16,7 @@ export function ProfileDialog({ me: shown, onClose }: { me: User; onClose: () =>
   const client = useQueryClient();
   const picker = useRef<HTMLInputElement>(null);
   const settings = useServerSettings().data;
-  const me = { verified: true, mail_me: false, has_password: true, ...shown, ...client.getQueryData<Me>(["me"]) };
+  const me: Me = { verified: true, mail_me: false, has_password: true, agreed: null, ...shown, ...client.getQueryData<Me>(["me"]) };
   const saved = (user: Me) => {
     client.setQueryData(["me"], user);
     for (const name of ["project", "org"]) client.invalidateQueries({ queryKey: [name] });
@@ -62,9 +63,16 @@ export function ProfileDialog({ me: shown, onClose }: { me: User; onClose: () =>
     event.preventDefault();
     const element = event.currentTarget;
     const form = new FormData(element);
+    const everything = form.get("everything") !== null;
     password.mutate(
-      { current: String(form.get("current")), new: String(form.get("new")) },
-      { onSuccess: () => { element.reset(); toast.success("Password changed. Other devices are signed out."); } },
+      { current: String(form.get("current")), new: String(form.get("new")), everything },
+      {
+        onSuccess: () => {
+          element.reset();
+          if (everything) for (const name of ["tokens", "connections"]) client.invalidateQueries({ queryKey: [name] });
+          toast.success(`Password changed. Other devices ${everything ? "and apps " : ""}are signed out.`);
+        },
+      },
     );
   }
 
@@ -114,9 +122,18 @@ export function ProfileDialog({ me: shown, onClose }: { me: User; onClose: () =>
           <Field label="Current password"><Input name="current" type="password" required autoComplete="current-password" /></Field>
           <Field label="New password (at least 10 characters)"><Input name="new" type="password" required minLength={10} maxLength={256} autoComplete="new-password" /></Field>
         </div>
+        <label className="flex items-start gap-2">
+          <input type="checkbox" name="everything" className="mt-0.5 size-4 accent-primary" />
+          <span>Also end my access tokens and AI apps <span className="block text-muted-foreground">For when someone else may have been in your account.</span></span>
+        </label>
         {password.isError && <ErrorText>{password.error.message}</ErrorText>}
         <Button type="submit" variant="outline" className="justify-self-end" pending={password.isPending}>Change password</Button>
       </form>}
+
+      <section className="grid gap-2 border-t pt-4">
+        <h3 className="font-medium">Your data</h3>
+        <OwnData me={me} />
+      </section>
     </Modal>
   );
 }

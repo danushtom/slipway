@@ -4,6 +4,7 @@ use axum::{
     http::{Extensions, HeaderMap, StatusCode, header::SET_COOKIE},
     response::IntoResponse,
 };
+use futures_util::TryStreamExt;
 use mongodb::bson::{DateTime, doc, oid::ObjectId, to_bson};
 use serde::{Deserialize, Serialize};
 
@@ -11,7 +12,10 @@ use super::{Body, text};
 use crate::{
     AppState,
     auth::{self, CurrentUser, SessionUser},
-    db::{MAIL_TOKENS, Op, SESSIONS, USERS, is_duplicate_key},
+    db::{
+        CONNECTION_TOKENS, CONNECTIONS, Db, MAIL_TOKENS, Op, SESSIONS, TOKENS, USERS,
+        is_duplicate_key,
+    },
     error::{ApiError, ApiResult, bad},
     limiter::source,
     mail,
@@ -34,6 +38,8 @@ pub struct UserView {
     mail_me: bool,
     /// Without one they sign in through another service.
     has_password: bool,
+    /// Which terms they agreed to, by their date.
+    agreed: Option<String>,
 }
 
 impl From<User> for UserView {
@@ -46,6 +52,7 @@ impl From<User> for UserView {
             verified: user.verified,
             mail_me: user.mail_me,
             has_password: !user.password_hash.is_empty(),
+            agreed: user.agreed.map(|yes| yes.date),
         }
     }
 }
@@ -57,6 +64,8 @@ pub struct SignUp {
     password: String,
     /// Token of the invitation they come with, if any.
     invitation: Option<String>,
+    /// The date of the terms they were shown and agreed to.
+    agreed: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +108,18 @@ pub struct Settings {
     mail: bool,
     /// Address that AI apps connect to.
     mcp: String,
+    /// Who runs the server, where they said so. Their terms are at `/legal`.
+    legal: Option<Operator>,
+}
+
+#[derive(Serialize)]
+pub struct Operator {
+    name: String,
+    address: String,
+    email: String,
+    officer: String,
+    /// The day the terms are from. People have to agree again when it changes.
+    date: String,
 }
 
 pub async fn settings(State(state): State<AppState>) -> ApiResult<Json<Settings>> {
@@ -108,6 +129,13 @@ pub async fn settings(State(state): State<AppState>) -> ApiResult<Json<Settings>
         sso: state.sso.as_ref().map(|sso| sso.name.clone()),
         mail: state.mail.is_on(),
         mcp: format!("{}/mcp", state.mail.base),
+        legal: state.legal.as_ref().map(|legal| Operator {
+            name: legal.name.clone(),
+            address: legal.address.clone(),
+            email: legal.email.clone(),
+            officer: legal.officer.clone(),
+            date: legal.date.clone(),
+        }),
     }))
 }
 
@@ -141,6 +169,9 @@ const NO_PASSWORDS: ApiError = ApiError::Forbidden("Passwords are switched off o
 pub struct PasswordChange {
     current: String,
     new: String,
+    /// Whether access tokens and connected AI apps stop working too.
+    #[serde(default)]
+    everything: bool,
 }
 
 fn check_new_password(password: &str) -> ApiResult<()> {
@@ -169,6 +200,9 @@ pub async fn sign_up(
     if !state.passwords {
         return Err(NO_PASSWORDS);
     }
+    let legal = state.legal.as_ref();
+    let agreed = legal.map(|legal| legal.agree(input.agreed.as_deref()));
+    let agreed = agreed.transpose()?;
     state.limiter.hit(
         &format!("sign-up {}", source(&extensions)),
         SIGN_UPS_PER_SOURCE,
@@ -190,6 +224,7 @@ pub async fn sign_up(
         verified: false,
         mail_me: true,
         sso: None,
+        agreed,
         created_at: DateTime::now(),
     };
     state.db.users().insert_one(&user).await.map_err(|e| {
@@ -262,6 +297,9 @@ pub async fn update(
         user.name = text(&name, "Name", 1, 80)?;
     }
     user.mail_me = input.mail_me.unwrap_or(user.mail_me);
+    if input.mail_me == Some(true) {
+        mail::resume(&state, &user.email).await?;
+    }
     let update = doc! { "$set": { "name": &user.name, "mail_me": user.mail_me } };
     state
         .db
@@ -324,7 +362,21 @@ async fn use_token(state: &AppState, token: &str, purpose: Purpose) -> ApiResult
     state.db.users().find_one(filter).await?.ok_or_else(gone)
 }
 
-/// Sets a new password, signs everyone out who was in the account, and the person in.
+/// Ends all access tokens and connected AI apps of someone.
+async fn close_other_ways(db: &Db, user_id: ObjectId) -> ApiResult<[Op; 3]> {
+    let theirs = doc! { "user_id": user_id };
+    let connections = db.connections().find(theirs.clone()).await?;
+    let connections: Vec<ObjectId> = connections.map_ok(|c| c.id).try_collect().await?;
+    let tokens = doc! { "connection_id": { "$in": connections } };
+    Ok([
+        Op::DeleteMany(TOKENS, theirs.clone()),
+        Op::DeleteMany(CONNECTIONS, theirs),
+        Op::DeleteMany(CONNECTION_TOKENS, tokens),
+    ])
+}
+
+/// Sets a new password, signs everyone out who was in the account, and the person in. Tokens
+/// and connected apps end as well: whoever was in the account may have made some.
 pub async fn reset_password(
     State(state): State<AppState>,
     extensions: Extensions,
@@ -338,15 +390,14 @@ pub async fn reset_password(
     let hash = auth::hash_password(input.password).await?;
     let mut user = use_token(&state, &input.token, Purpose::Reset).await?;
     let set = doc! { "$set": { "password_hash": &hash, "verified": true } };
-    state
-        .db
-        .write_all(&[
-            Op::UpdateOne(USERS, doc! { "_id": user.id }, set),
-            Op::DeleteMany(SESSIONS, doc! { "user_id": user.id }),
-            // Other links that are still out there.
-            Op::DeleteMany(MAIL_TOKENS, doc! { "user_id": user.id, "purpose": "reset" }),
-        ])
-        .await?;
+    let mut ops = vec![
+        Op::UpdateOne(USERS, doc! { "_id": user.id }, set),
+        Op::DeleteMany(SESSIONS, doc! { "user_id": user.id }),
+        // Other links that are still out there.
+        Op::DeleteMany(MAIL_TOKENS, doc! { "user_id": user.id, "purpose": "reset" }),
+    ];
+    ops.extend(close_other_ways(&state.db, user.id).await?);
+    state.db.write_all(&ops).await?;
     (user.password_hash, user.verified) = (hash, true);
     let cookie = auth::start_session(&state, user.id).await?;
     Ok(([(SET_COOKIE, cookie)], Json(UserView::from(user))))
@@ -401,16 +452,14 @@ pub async fn change_password(
     state.limiter.clear(&attempts);
     let hash = auth::hash_password(input.new).await?;
     let others = doc! { "user_id": user.id, "_id": { "$ne": auth::session_id(&headers) } };
-    state
-        .db
-        .write_all(&[
-            Op::UpdateOne(
-                USERS,
-                doc! { "_id": user.id },
-                doc! { "$set": { "password_hash": hash } },
-            ),
-            Op::DeleteMany(SESSIONS, others),
-        ])
-        .await?;
+    let set = doc! { "$set": { "password_hash": hash } };
+    let mut ops = vec![
+        Op::UpdateOne(USERS, doc! { "_id": user.id }, set),
+        Op::DeleteMany(SESSIONS, others),
+    ];
+    if input.everything {
+        ops.extend(close_other_ways(&state.db, user.id).await?);
+    }
+    state.db.write_all(&ops).await?;
     Ok(StatusCode::NO_CONTENT)
 }
