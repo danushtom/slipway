@@ -86,6 +86,25 @@ export function Field({ label, className, children }: { label: string; className
   );
 }
 
+/** A box of a page, with what it is about at the top. */
+export function Panel({ title, aside, className, children }: { title?: string; aside?: ReactNode; className?: string; children: ReactNode }) {
+  return (
+    <section aria-label={title} className={cn("min-w-0 rounded-xl border bg-card p-4 text-sm shadow-xs", className)}>
+      {title && <div className="mb-3 flex min-h-7 flex-wrap items-center justify-between gap-2"><h2 className="font-semibold">{title}</h2>{aside}</div>}
+      {children}
+    </section>
+  );
+}
+
+export function Tick({ label, hint, onChange, ...rest }: { label: string; hint?: string; checked?: boolean; defaultChecked?: boolean; name?: string; disabled?: boolean; onChange?: (on: boolean) => void }) {
+  return (
+    <label className={cn("flex items-start gap-2 text-sm", rest.disabled && "opacity-60")}>
+      <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-primary" {...rest} onChange={onChange && ((e) => onChange(e.target.checked))} />
+      <span>{label}{hint && <span className="block text-muted-foreground">{hint}</span>}</span>
+    </label>
+  );
+}
+
 export function ErrorText({ children }: { children: ReactNode }) {
   return <p role="alert" className="text-sm text-destructive">{children}</p>;
 }

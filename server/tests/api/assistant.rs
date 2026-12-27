@@ -1,0 +1,244 @@
+//! The assistant, the help inside pages, and what stands out.
+
+use super::{
+    pretend::{Pretend, news, said},
+    *,
+};
+use slipway::ai::claude::Access;
+
+impl Client {
+    async fn allow(&self, org: &str, on: bool, off: &[&str], apps: bool) {
+        let body = json!({ "on": on, "off": off, "apps": apps });
+        let (status, answer) = self.put(&format!("/orgs/{org}/ai"), body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    async fn stream(&self, path: &str, body: Value) -> Vec<Value> {
+        let answer = self.raw_json(&format!("/orgs/acme/ai{path}"), &body).await;
+        let news = news(answer.as_bytes());
+        assert!(!news.is_empty(), "{answer}");
+        news
+    }
+
+    async fn ask_ai(&self, question: &str) -> Vec<Value> {
+        let body = json!({ "chat": null, "text": question, "page": "/o/acme" });
+        self.stream("/ask", body).await
+    }
+
+    async fn refused(&self, path: &str, body: Value, status: StatusCode) -> String {
+        let (got, answer) = self.post(&format!("/orgs/acme/ai{path}"), body).await;
+        assert_eq!(got, status, "{path}: {answer}");
+        answer["error"].as_str().unwrap_or_default().to_owned()
+    }
+
+    async fn decide(&self, heard: &[Value], yes: bool) -> Vec<Value> {
+        let find = |kind: &str| {
+            heard
+                .iter()
+                .find(|one| one["type"] == kind)
+                .unwrap()
+                .clone()
+        };
+        let (chat, want) = (
+            find("chat")["id"].clone(),
+            find("wants")["want"]["id"].clone(),
+        );
+        let yes = if yes { json!([want]) } else { json!([]) };
+        let path = format!("/chats/{}/decide", chat.as_str().unwrap());
+        self.stream(&path, json!({ "yes": yes })).await
+    }
+}
+
+fn results(claude: &Pretend) -> Vec<(bool, String)> {
+    let all = claude.last();
+    all.iter()
+        .map(|one| {
+            (
+                one["is_error"] == true,
+                one["content"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect()
+}
+
+async fn with_ai<F, Fut>(test: F)
+where
+    F: FnOnce(Client, Pretend) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let (pretend, address) = Pretend::start().await;
+    let access = Access {
+        key: "sk-test".into(),
+        model: "claude-opus-5-6".into(),
+        url: Some(address),
+    };
+    with_config(
+        |config| config.ai = Some(access),
+        |guest| test(guest, pretend),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn the_assistant_stays_in_its_organisation() {
+    with_ai(|guest, claude| async move {
+        let ada = ada_with_project(&guest).await;
+        ada.item(json!({ "type": "bug", "title": "Search is slow" }))
+            .await;
+        ada.create_org("other").await;
+        ada.create_project("other", "SECRET").await;
+        let made = ada
+            .post(
+                "/orgs/other/projects/SECRET/items",
+                json!({ "type": "task", "title": "Buy the island" }),
+            )
+            .await;
+        assert_eq!(made.0, StatusCode::CREATED);
+        ada.refused("/ask", json!({ "text": "Hello" }), StatusCode::FORBIDDEN)
+            .await;
+        ada.allow("acme", true, &[], true).await;
+
+        claude.uses(&[
+            ("list_projects", json!({})),
+            ("find_items", json!({ "project": "WEB" })),
+            ("find_items", json!({ "project": "other/SECRET" })),
+            ("get_item", json!({ "item": "SECRET-1" })),
+        ]);
+        claude.says("One bug: [WEB-1](/o/acme/p/WEB/backlog?item=1).");
+        assert!(said(&ada.ask_ai("What is there?").await).contains("WEB-1"));
+        let seen = results(&claude);
+        assert_eq!(
+            seen.iter().map(|one| one.0).collect::<Vec<_>>(),
+            [false, false, true, true],
+            "{seen:?}"
+        );
+        assert!(seen[1].1.contains("Search is slow"), "{seen:?}");
+        assert!(
+            !seen
+                .iter()
+                .any(|one| one.1.contains("Buy the island") || one.1.contains("\"SECRET\"")),
+            "{seen:?}"
+        );
+        // What reaches any address at all is not offered.
+        claude.uses(&[("read_api", json!({ "path": "/orgs/other" }))]);
+        claude.says("No.");
+        ada.ask_ai("Then read it directly").await;
+        assert!(results(&claude)[0].0, "{:?}", results(&claude));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn items_are_made_only_after_a_yes() {
+    with_ai(|guest, claude| async move {
+        let ada = ada_with_project(&guest).await;
+        let (bob, eve) = (guest.sign_up("Bob").await, guest.sign_up("Eve").await);
+        ada.bring_in(&bob, "acme", "member").await;
+        ada.allow("acme", true, &[], true).await;
+        let make = json!({ "project": "WEB", "items": [{ "type": "bug", "title": "Search is slow" }], "in_words": "Adds a bug." });
+        for (yes, there) in [(false, 0), (true, 1)] {
+            claude.uses(&[("create_items", make.clone())]);
+            let heard = ada.ask_ai("Write a bug").await;
+            let want = heard.iter().find(|one| one["type"] == "wants").unwrap()["want"].clone();
+            assert!(want["says"] == "Adds a bug." && want["lines"].to_string().contains("Search is slow"), "{want}");
+            assert!(ada.order("").await.is_empty());
+            claude.says("Well.");
+            ada.decide(&heard, yes).await;
+            assert_eq!(ada.order("").await.len(), there);
+        }
+        // Bob is in the organisation, but not in the project.
+        claude.uses(&[("find_items", json!({ "project": "WEB" }))]);
+        claude.says("I can't see it.");
+        bob.ask_ai("What is there?").await;
+        assert!(results(&claude)[0].0);
+        assert_eq!(bob.put("/orgs/acme/ai", json!({ "on": false, "off": [], "apps": false })).await.0, StatusCode::FORBIDDEN);
+        // Everyone has their own conversations, and strangers have none.
+        assert_eq!(ada.get("/orgs/acme/ai/chats").await.1.as_array().unwrap().len(), 2);
+        assert_eq!(bob.get("/orgs/acme/ai/chats").await.1.as_array().unwrap().len(), 1);
+        for path in ["ai", "ai/chats", "watch"] {
+            assert_eq!(eve.get(&format!("/orgs/acme/{path}")).await.0, StatusCode::NOT_FOUND);
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn help_in_pages_knows_what_it_is_about() {
+    with_ai(|guest, claude| async move {
+        let ada = ada_with_project(&guest).await;
+        let bob = guest.sign_up("Bob").await;
+        ada.bring_in(&bob, "acme", "member").await;
+        ada.allow("acme", true, &["docs"], true).await;
+        let number = ada.item(json!({ "type": "story", "title": "Pay by card", "description": "Cards of all kinds" })).await;
+        let sent = || json!(claude.last()).to_string();
+
+        claude.says("### Why");
+        ada.stream("/draft", json!({ "kind": "item", "about": { "project": "WEB", "type": "bug", "title": "Search is slow" } })).await;
+        assert!(sent().contains("Search is slow") && sent().contains("how to make it happen"), "{}", sent());
+        claude.says("About cards.");
+        let summary = json!({ "kind": "summary", "about": { "item": format!("WEB-{number}") } });
+        ada.stream("/draft", summary.clone()).await;
+        assert!(sent().contains("Cards of all kinds"), "{}", sent());
+        claude.says(&json!({ "steps": [{ "action": "Pay", "expected": "It works" }] }).to_string());
+        let heard = ada.stream("/draft", json!({ "kind": "steps", "about": { "project": "WEB", "title": "Paying", "items": [number] } })).await;
+        assert_eq!(heard.iter().find(|one| one["type"] == "fields").unwrap()["fields"]["steps"][0]["action"], "Pay");
+        assert!(sent().contains("Cards of all kinds"), "{}", sent());
+
+        // Turned off, nothing to go by, and someone who can't open the project.
+        ada.refused("/draft", json!({ "kind": "page", "about": { "project": "WEB", "title": "Setup" } }), StatusCode::FORBIDDEN).await;
+        ada.refused("/draft", json!({ "kind": "item", "about": { "project": "WEB" } }), StatusCode::BAD_REQUEST).await;
+        bob.refused("/draft", summary, StatusCode::BAD_REQUEST).await;
+        bob.refused("/draft", json!({ "kind": "item", "about": { "project": "WEB", "title": "Mine" } }), StatusCode::BAD_REQUEST).await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn reviewers_get_the_changes_explained() {
+    with_ai(|guest, claude| async move {
+        let ada = ada_with_project(&guest).await;
+        ada.allow("acme", true, &[], true).await;
+        let (status, repo) = ada.post("/orgs/acme/projects/WEB/repos", json!({ "name": "shop", "description": "", "readme": false })).await;
+        assert_eq!(status, StatusCode::CREATED, "{repo}");
+        let work = Work::new(&guest, &ada, "shop").await;
+        work.commit("main", &[("a.txt", "one\n")], "Begin").await;
+        work.push("main").await;
+        work.commit("faster", &[("a.txt", "one\ntwo\n")], "Go faster").await;
+        work.push("faster").await;
+        claude.says("It adds a line.");
+        let about = json!({ "project": "WEB", "repo": "shop", "source": "faster", "target": "main" });
+        ada.stream("/draft", json!({ "kind": "pull_text", "about": about })).await;
+        assert!(json!(claude.last()).to_string().contains("two"), "{:?}", claude.last());
+        let (status, pull) = ada.post("/orgs/acme/projects/WEB/repos/shop/pulls", json!({ "title": "Faster", "description": "", "source": "faster", "target": "main", "reviewers": [], "items": [], "draft": false })).await;
+        assert_eq!(status, StatusCode::CREATED, "{pull}");
+        claude.says("Look at a.txt:2.");
+        ada.stream("/draft", json!({ "kind": "pull", "about": { "project": "WEB", "repo": "shop", "number": pull["number"] } })).await;
+        let sent = json!(claude.last()).to_string();
+        assert!(sent.contains("Faster") && sent.contains("two"), "{sent}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_admin_can_close_the_door_for_ai_apps() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        let token = ada.post("/me/tokens", json!({ "name": "AI", "can_write": false })).await.1["token"].as_str().unwrap().to_owned();
+        let look = async || {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_project", "arguments": { "project": "acme/WEB" } } });
+            let request = Request::post("/mcp").header(header::CONTENT_TYPE, "application/json").header(header::AUTHORIZATION, format!("Bearer {token}"));
+            let response = guest.app.clone().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+            let bytes = response.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice::<Value>(&bytes).unwrap()["result"].clone()
+        };
+        // It was open before there was a switch, and stays so until someone turns it off.
+        assert_eq!(look().await["isError"], false);
+        ada.allow("acme", false, &[], false).await;
+        let closed = look().await;
+        assert!(closed["isError"] == true && closed.to_string().contains("not allowed here"), "{closed}");
+        // Without a key there is no assistant, and the page says so.
+        let (_, state) = ada.get("/orgs/acme/ai").await;
+        assert_eq!((&state["ready"], &state["on"]), (&json!(false), &json!(false)));
+    })
+    .await;
+}

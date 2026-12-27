@@ -3,12 +3,13 @@
 Planning, code, pipelines, tests and docs in one place, for one team or many separate
 organisations: boards with your own workflow and fields, sprints, queries and dashboards; Git
 repositories with pull requests; pipelines with live logs and approvals; a wiki, test runs and
-package feeds. Changes by others appear on screen as they happen. Claude and other AI apps can
-work in it too, with the access of whoever connects them.
+package feeds. Changes by others appear on screen as they happen. An assistant
+answers questions and helps with writing, if an admin wants that, and Claude and other AI apps can work in
+it too, always with the access of whoever asks.
 
 - [docs/DEPLOY.md](docs/DEPLOY.md): run it on a server with Docker, and all settings
 - [docs/PIPELINES.md](docs/PIPELINES.md): write pipelines and set up runners
-- [docs/AI.md](docs/AI.md): connect Claude and other AI apps
+- [docs/AI.md](docs/AI.md): the assistant, and connecting Claude and other AI apps
 - [docs/PLAN.md](docs/PLAN.md): how it is built, and what is open
 - [site/](site/README.md): the public website, and [a guide for marketing](site/MARKETING.md)
 

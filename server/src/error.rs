@@ -19,6 +19,8 @@ pub enum ApiError {
     TooManyAttempts,
     /// The organisation's plan does not stretch to this.
     PlanLimit(String),
+    /// Something this server needs for it is missing, or does not answer.
+    Unavailable(&'static str),
     Internal(String),
 }
 
@@ -35,6 +37,7 @@ impl IntoResponse for ApiError {
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m.into()),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::PlanLimit(m) => (StatusCode::PAYMENT_REQUIRED, m),
+            Self::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m.into()),
             Self::MethodNotAllowed => (
                 StatusCode::METHOD_NOT_ALLOWED,
                 "This address does not support that.".into(),

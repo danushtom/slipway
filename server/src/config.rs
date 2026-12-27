@@ -1,6 +1,9 @@
 use std::{env, path::PathBuf};
 
-use crate::legal::{BUILT_IN, Operator, is_local};
+use crate::{
+    ai::claude::{Access, DEFAULT_MODEL},
+    legal::{BUILT_IN, Operator, is_local},
+};
 
 pub struct Config {
     pub mongo_uri: String,
@@ -37,6 +40,8 @@ pub struct Config {
     pub plan_changes: bool,
     /// Who runs the server. Needed for terms and a privacy policy.
     pub operator: Option<Operator>,
+    /// How to reach the AI. Without it there is no assistant.
+    pub ai: Option<Access>,
 }
 
 /// Another service that people can sign in with.
@@ -107,6 +112,11 @@ impl Config {
                 backups: given("SLIPWAY_BACKUPS").unwrap_or_else(|| "14".into()),
                 date: given("SLIPWAY_LEGAL_DATE").unwrap_or_else(|| BUILT_IN.into()),
                 folder: given("SLIPWAY_LEGAL_DIR").map(PathBuf::from),
+            }),
+            ai: given("SLIPWAY_AI_KEY").map(|key| Access {
+                key,
+                model: var("SLIPWAY_AI_MODEL", DEFAULT_MODEL),
+                url: given("SLIPWAY_AI_URL"),
             }),
         }
     }

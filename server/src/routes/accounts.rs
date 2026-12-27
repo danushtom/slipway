@@ -225,6 +225,7 @@ pub async fn sign_up(
         mail_me: true,
         sso: None,
         agreed,
+        via: Default::default(),
         created_at: DateTime::now(),
     };
     state.db.users().insert_one(&user).await.map_err(|e| {

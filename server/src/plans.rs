@@ -28,6 +28,8 @@ pub struct Limits {
     pub build_minutes: i64,
     /// Jobs on those machines at the same time.
     pub builds_at_once: i64,
+    /// Answers of the AI in a month for each person. Everyone shares them.
+    pub answers: i64,
 }
 
 impl Plan {
@@ -41,6 +43,7 @@ impl Plan {
                 storage: Some(500 * MB),
                 build_minutes: 100,
                 builds_at_once: 1,
+                answers: 5,
             },
             Self::Team => Limits {
                 people: Some(50),
@@ -48,6 +51,7 @@ impl Plan {
                 storage: Some(20 * 1024 * MB),
                 build_minutes: 1000,
                 builds_at_once: 3,
+                answers: 20,
             },
             Self::Business => Limits {
                 people: None,
@@ -56,6 +60,7 @@ impl Plan {
                 storage: Some(1024 * 1024 * MB),
                 build_minutes: 3000,
                 builds_at_once: 6,
+                answers: 40,
             },
         }
     }

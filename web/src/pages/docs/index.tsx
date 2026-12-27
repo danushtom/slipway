@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { ApiError, projectAt } from "../../api";
+import { ApiError, projectAt, splitPath } from "../../api";
 import { useProject } from "../../data";
 import { formatAgo, formatMoment } from "../../dates";
 import { above, docs, treeOf } from "../../docs";
@@ -16,6 +16,7 @@ import type { Leaf, Twig, WikiPage } from "../../docs";
 import { TransferMenu, download } from "../../exporting";
 import { useDebounced, useLeaveWarning, useTitle } from "../../hooks";
 import { LineSkeletons, PanelSkeleton } from "../../loading";
+import { WriteButton } from "../../ai/Write";
 import { Markdown } from "../../Markdown";
 import { MentionBox } from "../../MentionBox";
 import { mentionedIn } from "../../mentions";
@@ -252,6 +253,7 @@ function Editor({ page, onDone }: { page: WikiPage; onDone: () => void }) {
     <form className="min-w-0 animate-in space-y-4 duration-150 fade-in-0" onSubmit={(e) => { e.preventDefault(); send(); }}>
       <div className="flex flex-wrap gap-2">
         <Input aria-label="Title" required maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} className="min-w-60 flex-1 font-medium" />
+        <WriteButton org={splitPath(path).org} part="docs" kind="page" about={() => ({ project: project.key, title })} current={body} onUse={setBody} hint="What should the page explain, and to whom?" className="self-center" />
         <Button type="submit" pending={save.isPending}>Save page</Button>
         <Button variant="ghost" onClick={onDone}>{changed ? "Discard" : "Close"}</Button>
       </div>

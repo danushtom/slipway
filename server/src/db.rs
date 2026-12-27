@@ -15,6 +15,7 @@ use mongodb::{
 };
 
 use crate::{
+    ai,
     error::{ApiError, ApiResult},
     git::Git,
     hosted::BuildTime,
@@ -124,6 +125,10 @@ impl Db {
         };
         db.ensure_indexes().await?;
         Ok(db)
+    }
+    /// Records that only one part of the app knows.
+    pub fn kept<T: Send + Sync>(&self, name: &str) -> Collection<T> {
+        self.db.collection(name)
     }
 
     pub fn users(&self) -> Collection<User> {
@@ -246,7 +251,7 @@ impl Db {
     pub fn secrets(&self) -> Collection<Secret> {
         self.db.collection(SECRETS)
     }
-    pub fn kept(&self) -> Collection<Kept> {
+    pub fn kept_files(&self) -> Collection<Kept> {
         self.db.collection(KEPT)
     }
     pub fn code_links(&self) -> Collection<Document> {
@@ -335,6 +340,9 @@ impl Db {
         self.users()
             .create_index(unique(doc! { "email": 1 }))
             .await?;
+        for (name, indexes) in ai::indexes() {
+            self.records(name).create_indexes(indexes).await?;
+        }
         self.sessions().create_index(expire_at_time.clone()).await?;
         self.invitations()
             .create_indexes([expire_at_time, plain(doc! { "org_id": 1, "email": 1 })])
@@ -509,7 +517,7 @@ impl Db {
                 doc! { "project_id": 1, "environment": 1, "name": 1 },
             ))
             .await?;
-        self.kept()
+        self.kept_files()
             .create_indexes([
                 plain(doc! { "run_id": 1 }),
                 plain(doc! { "project_id": 1, "kept_for": 1, "package": 1, "version": 1 }),
@@ -625,7 +633,7 @@ impl Db {
         }
         loop {
             let kept = self
-                .kept()
+                .kept_files()
                 .find(doc! { "project_id": id })
                 .limit(200)
                 .await?;

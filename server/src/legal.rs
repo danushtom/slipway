@@ -142,7 +142,7 @@ impl Legal {
     }
 }
 
-/// Puts the details into a text. Lines that start with "?mail " or "?sso " are only for
+/// Puts the details into a text. Lines that start with "?mail ", "?ai " or "?sso " are only for
 /// servers that have it.
 fn fill(text: &str, operator: &Operator, officer: &str, config: &Config) -> String {
     let sso = config.sso.as_ref().map(|sso| sso.name.as_str());
@@ -150,20 +150,31 @@ fn fill(text: &str, operator: &Operator, officer: &str, config: &Config) -> Stri
         if let Some(rest) = line.strip_prefix("?mail ") {
             return config.smtp_url.is_some().then_some(rest);
         }
+        if let Some(rest) = line.strip_prefix("?ai ") {
+            return config.ai.is_some().then_some(rest);
+        }
         match line.strip_prefix("?sso ") {
             Some(rest) => sso.map(|_| rest),
             None => Some(line),
         }
     });
     let on_request = "write to us and we send you the list.";
-    let helpers = operator.helpers.as_deref().unwrap_or(on_request);
+    let mut helpers = operator.helpers.as_deref().unwrap_or(on_request).to_owned();
+    if config.ai.is_some() && !helpers.contains("Anthropic") {
+        const AI: &str =
+            "Anthropic, PBC (answers of the AI, USA, only for organisations that turn it on)";
+        helpers = match &operator.helpers {
+            Some(helpers) => format!("{helpers}; {AI}"),
+            None => format!("{AI}. For the others, {on_request}"),
+        };
+    }
     [
         ("{{name}}", operator.name.as_str()),
         ("{{address}}", &operator.address),
         ("{{email}}", &operator.email),
         ("{{country}}", &operator.country),
         ("{{officer}}", officer),
-        ("{{helpers}}", helpers),
+        ("{{helpers}}", &helpers),
         ("{{backups}}", &operator.backups),
         ("{{site}}", &config.base_url),
         ("{{sso}}", sso.unwrap_or_default()),

@@ -1,3 +1,4 @@
+pub mod ai;
 pub mod audit;
 pub mod auth;
 pub mod code;
@@ -33,7 +34,7 @@ use std::{
 };
 
 use axum::{
-    Router,
+    Extension, Router,
     extract::{ConnectInfo, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, header},
     middleware::{self, Next},
@@ -48,6 +49,7 @@ use tower_http::{
 use tracing::Level;
 
 use crate::{
+    ai::Ai,
     config::{Config, SsoConfig},
     db::Db,
     git::Git,
@@ -91,6 +93,7 @@ pub struct AppState {
     pub plan_changes: bool,
     /// Who runs the server and on what terms, where they said so.
     pub legal: Option<Arc<Legal>>,
+    pub ai: Arc<Ai>,
 }
 
 /// Single sign-on, with what the service said about itself once that was asked.
@@ -138,6 +141,7 @@ impl AppState {
         Ok(Self {
             mail: Arc::new(Mailer::new(config, legal.as_ref())?),
             legal: legal.map(Arc::new),
+            ai: Arc::new(Ai::new(config)?),
             sso: config.sso.clone().map(|config| {
                 Arc::new(Sso {
                     config,
@@ -179,16 +183,17 @@ pub fn app(state: AppState, config: &Config) -> Router {
         })
         .on_response(DefaultOnResponse::new().level(Level::INFO));
 
-    // AI apps reach the same API, but from the inside.
+    // The assistant and AI apps reach the same API, but from the inside.
     let inner = routes::router().with_state(state.clone());
 
     Router::new()
         .nest("/api", routes::router())
         .nest("/git", routes::git_http::router())
         .nest("/.well-known", routes::oauth::well_known())
-        .merge(mcp::router(inner))
+        .merge(mcp::router())
         .nest_service("/assets", assets)
         .fallback_service(web)
+        .layer(Extension(ai::Api(inner)))
         .layer(middleware::from_fn(auth::reject_cross_origin_writes))
         .layer(middleware::from_fn_with_state(state.clone(), add_headers))
         // What Git sends is compressed already, and so are ZIP files.

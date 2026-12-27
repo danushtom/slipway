@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     AppState,
+    ai::door::Via,
     db::Db,
     error::{ApiError, ApiResult},
     limiter::source,
@@ -147,6 +148,13 @@ pub struct Acting {
     pub can_write: bool,
 }
 
+impl Acting {
+    pub fn new(mut user: User, via: Via, can_write: bool) -> Self {
+        user.via = via;
+        Self { user, can_write }
+    }
+}
+
 /// Whether a request leaves everything as it is. A few questions are too long for an address
 /// and are sent like a change.
 fn only_reads(method: &Method, path: &str) -> bool {
@@ -193,7 +201,7 @@ pub async fn acting_for(
         oauth::acting(state, token).await
     } else {
         let found = token_owner(state, token).await;
-        found.map(|(user, can_write)| Acting { user, can_write })
+        found.map(|(user, can_write)| Acting::new(user, Via::App, can_write))
     };
     count_wrong(state, extensions, &found)?;
     let acting = found?;
@@ -313,7 +321,25 @@ pub async fn org_for(db: &Db, user: &User, slug: &str, needed: OrgRole) -> ApiRe
             "Your role in this organisation does not allow that.",
         ));
     }
+    if user.via == Via::App && !org.ai.apps {
+        return Err(ApiError::Forbidden(
+            "AI apps from outside are not allowed here. An admin can allow them in Settings, AI.",
+        ));
+    }
     Ok(org)
+}
+
+/// Who is asking, and in which organisation.
+pub struct Here {
+    pub org: Org,
+    pub user: User,
+    pub role: OrgRole,
+}
+
+pub async fn here(db: &Db, user: User, slug: &str) -> ApiResult<Here> {
+    let org = org_for(db, &user, slug, OrgRole::Member).await?;
+    let role = org.role_of(user.id).unwrap_or(OrgRole::Member);
+    Ok(Here { org, user, role })
 }
 
 /// A project, and the role in its organisation of the person who asked for it.

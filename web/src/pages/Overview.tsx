@@ -3,6 +3,7 @@ import { CircleCheckBigIcon, CircleDotIcon, GitPullRequestIcon, HourglassIcon, U
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { cn } from "@/lib/utils";
+import { Watch } from "../ai/Watch";
 import { api } from "../api";
 import type { Overview as Data, OverviewItem } from "../api";
 import { timeZone } from "../charts";
@@ -34,6 +35,7 @@ export function Overview() {
   const open = data.projects.toSorted((a, b) => b.all - b.done - (a.all - a.done));
   return (
     <div className="grid gap-4 *:min-w-0">
+      <Watch org={org.slug} />
       <Tiles data={data} base={base} />
       <div className="grid gap-4 *:min-w-0 xl:grid-cols-[3fr_2fr]">
         <Weeks weeks={data.weeks} />
@@ -69,14 +71,14 @@ function Tiles({ data, base }: { data: Data; base: string }) {
   const wait = data.pulls.reduce((all, one) => all + one.mine, 0);
   const first = data.mine.items[0];
   return (
-    <div className="grid gap-3 *:min-w-0 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="@container"><div className="grid grid-cols-1 gap-3 *:min-w-0 @md:grid-cols-2 @4xl:grid-cols-4">
       <Stat icon={CircleDotIcon} label="Open items" value={sum((one) => one.all - one.done)} hint={`${sum((one) => one.active)} in progress, ${plural(sum((one) => one.bugs), "bug")}`} to={`${base}/${most.key}/queries`} />
       <Stat icon={UserRoundCheckIcon} label="Assigned to you" value={data.mine.count} loud={data.mine.count > 0} hint={first ? `Next: ${first.title}` : "Nothing at the moment"} to={first && `${base}/${first.project}/board?item=${first.number}`} />
       <Stat icon={CircleCheckBigIcon} label="Finished this week" value={week?.finished ?? 0} hint={before ? `${before.finished} the week before` : undefined} spark={data.weeks.map((one) => one.finished)} />
       {pulls > 0 || data.runs.length > 0
         ? <Stat icon={GitPullRequestIcon} label="Open pull requests" value={pulls} loud={wait > 0} hint={wait ? `${wait} wait for you` : "None waits for you"} to={data.pulls[0] && `${base}/${data.pulls[0].project}/code`} />
         : <Stat icon={HourglassIcon} label="Not touched for two weeks" value={data.still.count} loud={data.still.count > 0} hint="Although it is in progress" to={data.still.items[0] && `${base}/${data.still.items[0].project}/board?item=${data.still.items[0].number}`} />}
-    </div>
+    </div></div>
   );
 }
 

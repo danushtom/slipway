@@ -132,6 +132,7 @@ fn public_servers_have_to_say_who_runs_them() {
         secure_cookie: true,
         plan_changes: false,
         operator,
+        ai: None,
     };
     let public = "https://slipway.example.com";
     assert!(legal::check(&config(public, true, None)).is_err());

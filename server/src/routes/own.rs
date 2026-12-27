@@ -18,7 +18,7 @@ use tokio_util::{compat::FuturesAsyncReadCompatExt, io::ReaderStream};
 
 use super::{Body, Path, events::Reach, iso};
 use crate::{
-    AppState,
+    AppState, ai,
     auth::{self, SessionUser},
     db::Db,
     error::{ApiError, ApiResult, bad},
@@ -170,6 +170,15 @@ pub async fn export(
             archive.add_table(name, table).await?;
         }
         add_files(&archive, db, &user, &reach).await?;
+        let theirs = doc! { "user_id": user.id };
+        let chats = db.kept::<ai::chat::Chat>(ai::CHATS).find(theirs).await?;
+        let chats: Vec<ai::chat::Chat> = chats.try_collect().await?;
+        if !chats.is_empty() {
+            let chats: Vec<_> = chats.iter().map(ai::chat::Chat::copy).collect();
+            let text = serde_json::to_string_pretty(&chats)
+                .map_err(|e| ApiError::Internal(e.to_string()))?;
+            archive.add("assistant.json".into(), once(text)).await?;
+        }
         Ok(archive)
     }))
 }

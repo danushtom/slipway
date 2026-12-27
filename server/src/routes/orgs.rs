@@ -179,6 +179,7 @@ pub async fn create(
         project_count: 0,
         storage_bytes: 0,
         own_machines_only: false,
+        ai: crate::ai::settings_at_first(),
         created_at: DateTime::now(),
     };
     state
@@ -244,6 +245,8 @@ pub async fn remove(
             Op::DeleteMany(RUNNERS, doc! { "org_id": org.id }),
             Op::DeleteMany(AUDIT, doc! { "org_id": org.id }),
             Op::DeleteMany(INVITATIONS, doc! { "org_id": org.id }),
+            Op::DeleteMany(crate::ai::CHATS, doc! { "org_id": org.id }),
+            Op::DeleteMany(crate::ai::USE, doc! { "org_id": org.id }),
             live::org_changed(org.id),
         ])
         .await?;

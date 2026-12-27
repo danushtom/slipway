@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { Link, Outlet, useLocation, useOutletContext, useParams } from "react-router";
+import { AssistantButton, AssistantPanel } from "../ai/Panel";
 import { api } from "../api";
 import type { Org, User } from "../api";
 import { ListSkeletons } from "../loading";
@@ -48,15 +49,18 @@ export function OrgShell({ me }: { me: User }) {
   const context: OrgContext | undefined = org.data && { me, org: org.data, isAdmin, isOwner };
 
   return (
-    <>
-      <TopBar me={me} org={slug}>
-        <TabNav label="Organisation" tabs={[["", "Overview"], ["projects", "Projects"], ["members", "Members"], ["plan", "Plan"], ...(isAdmin ? [["audit", "Audit log"], ["settings", "Settings"]] as [string, string][] : [])]} />
+    <div className="flex h-dvh flex-col overflow-hidden">
+      <TopBar me={me} org={slug} tools={org.data && <AssistantButton org={slug} />}>
+        <TabNav label="Organisation" tabs={[["", "Overview"], ["projects", "Projects"], ["members", "Members"], ["plan", "Plan"], ...(isAdmin ? [["ai", "AI"], ["audit", "Audit log"], ["settings", "Settings"]] as [string, string][] : [])]} />
       </TopBar>
-      <main key={pathname} id="main" tabIndex={-1} className="animate-in p-4 text-sm duration-200 outline-none fade-in-0 slide-in-from-bottom-1">
+      <div className="flex min-h-0 flex-1">
+      <main key={pathname} id="main" tabIndex={-1} className="min-w-0 flex-1 animate-in overflow-y-auto p-4 text-sm duration-200 outline-none fade-in-0 slide-in-from-bottom-1">
         {org.isPending && <ListSkeletons />}
         {org.isError && <p className="text-center">{org.error.message} <Link to="/" className="text-primary underline">Go to your projects</Link></p>}
         {context && <Outlet context={context} />}
       </main>
-    </>
+      {org.data && <AssistantPanel org={slug} />}
+      </div>
+    </div>
   );
 }

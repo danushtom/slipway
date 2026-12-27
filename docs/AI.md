@@ -1,10 +1,22 @@
-# AI apps
+# AI
+
+There are two ways to use AI here. **The assistant in Slipway** opens with "Ask" at the top, once an admin has
+turned it on under AI, and the server has a key ([DEPLOY.md](DEPLOY.md#ai)). It answers questions with the access
+of whoever asks, only within the organisation that is open, and asks before it changes anything. The same switch
+turns on help inside pages: descriptions of items, a long discussion in short, how a sprint goes, what to look at in
+a pull request, first versions of pages, and steps for test cases. Admins choose the parts they want.
+
+"Worth a look" on the overview finds what is stuck, late or failing by plain rules, without AI.
+
+The other way is to **bring your own AI app**, which is what the rest of this page is about.
+
+## AI apps of your own
 
 Slipway is an MCP server: Claude and other AI apps can work in it for the person who connected
 them. An app can do what that person can do, and nothing more. Others see what it does under
 that person's name.
 
-## Connect one
+### Connect one
 
 Open **AI apps** in your account menu. It has the address and the steps for Claude Code, Claude,
 Cursor, VS Code and other apps. For Claude Code:

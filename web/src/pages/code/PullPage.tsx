@@ -17,6 +17,8 @@ import { formatAgo, formatMoment } from "../../dates";
 import { Diff } from "../../Diff";
 import { useGlide, useTitle } from "../../hooks";
 import { CommentSkeletons, LineSkeletons, ListSkeletons, PanelSkeleton } from "../../loading";
+import { InWords } from "../../ai/InWords";
+import { splitPath } from "../../api";
 import { Markdown } from "../../Markdown";
 import { MentionBox } from "../../MentionBox";
 import { mentionedIn } from "../../mentions";
@@ -128,6 +130,7 @@ export function PullPage() {
             <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
               <div className="space-y-6">
                 <Description pull={pull} canEdit={canEdit} onSave={(description) => update.mutate({ description, mentions: mentionedIn(description, project.members) })} />
+                {isOpen && <InWords org={splitPath(path).org} part="pulls" kind="pull" about={{ project: project.key, repo: repo.name, number: here.number }} title="For reviewers" hint="What this changes, and which places deserve a close look. It approves nothing: that stays with people." action="Look at the changes" />}
                 <MergeBox here={here} pull={pull} canEdit={canEdit} onChange={(change) => update.mutate(change)} />
                 <section className="space-y-4">
                   <h2 className="font-medium">Discussion{unresolved > 0 && <span className="ml-2 text-xs font-normal text-amber-700">{unresolved} to resolve</span>}</h2>

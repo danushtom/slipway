@@ -15,6 +15,8 @@ import { formatAgo, formatMoment } from "../../dates";
 import { Diff } from "../../Diff";
 import { useTitle } from "../../hooks";
 import { ListSkeletons, LoadMore } from "../../loading";
+import { WriteButton } from "../../ai/Write";
+import { splitPath } from "../../api";
 import { MentionBox } from "../../MentionBox";
 import { mentionedIn } from "../../mentions";
 import { MultiSelect } from "../../MultiSelect";
@@ -154,9 +156,10 @@ export function NewPull() {
         <>
           <form onSubmit={onSubmit} className="grid max-w-3xl gap-4 rounded-lg border bg-card p-4 shadow-xs">
             <Field label="Title"><Input required maxLength={200} value={shownTitle} onChange={(e) => setTitle(e.target.value)} /></Field>
-            <Field label="Description (optional)">
-              <MentionBox rows={5} maxLength={20000} placeholder={`What changes, and why? Type @ to mention someone. ${project.key}-12 links a work item.`} value={description} people={project.members} onChange={setDescription} />
-            </Field>
+            <div className="grid gap-1.5">
+              <div className="flex min-h-7 items-center justify-between gap-2"><label htmlFor="pull-description" className="font-medium">Description (optional)</label><WriteButton org={splitPath(path).org} part="pulls" kind="pull_text" about={() => ({ project: project.key, repo: repo.name, source, target })} current={description} onUse={setDescription} hint="Why this change? The rest comes from the code." /></div>
+              <MentionBox id="pull-description" rows={5} maxLength={20000} placeholder={`What changes, and why? Type @ to mention someone. ${project.key}-12 links a work item.`} value={description} people={project.members} onChange={setDescription} />
+            </div>
             <Field label="Reviewers"><MultiSelect label="Reviewers" empty="Nobody yet" values={reviewers} onChange={setReviewers} options={memberOptions(project.members.filter((m) => m.id !== me.id && m.role !== "viewer"))} /></Field>
             {compared.data.conflicts.length > 0 && <Conflicts files={compared.data.conflicts} target={target} />}
             {create.isError && <ErrorText>{create.error.message}</ErrorText>}

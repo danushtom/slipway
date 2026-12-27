@@ -45,8 +45,8 @@ export function Chart({ title, hint, aside, table, className, children }: { titl
   const [listed, setListed] = useState(false);
   return (
     <section aria-label={title} className={cn("flex min-w-0 flex-col rounded-xl border bg-card p-4 text-sm shadow-xs", className)}>
-      <div className="mb-3 flex min-h-7 items-start justify-between gap-2">
-        <div className="min-w-0"><h2 className="font-semibold">{title}</h2>{hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}</div>
+      <div className="mb-3 flex min-h-7 flex-wrap items-start justify-between gap-2">
+        <div className="min-w-36 flex-1"><h2 className="font-semibold">{title}</h2>{hint && <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p>}</div>
         <span className="flex shrink-0 items-center gap-1">{aside}{table && table.rows.length > 0 && <Button variant="ghost" size="icon-sm" aria-pressed={listed} aria-label={listed ? "Show the chart" : "Show as a table"} title={listed ? "Show the chart" : "Show as a table"} onClick={() => setListed(!listed)} className={listed ? "text-primary" : "text-muted-foreground"}><TableIcon /></Button>}</span>
       </div>
       <div key={String(listed)} className="flex min-w-0 flex-1 animate-in flex-col justify-end duration-200 fade-in-0">
@@ -234,10 +234,10 @@ export function Stat({ icon: Icon, label, value, hint, to, loud, trend, spark }:
         {trend && trend.by !== 0 && Number.isFinite(trend.by) && <span className={cn("flex items-center gap-1 text-xs", (trend.by > 0) === (trend.good === "up") ? "text-emerald-700" : "text-red-700")}>{trend.by > 0 ? <TrendingUpIcon className="size-3.5" aria-hidden="true" /> : <TrendingDownIcon className="size-3.5" aria-hidden="true" />}{trend.by > 0 ? "+" : ""}{plain(trend.by)}% {trend.than}</span>}
         {hint && <span className="block truncate text-xs text-muted-foreground">{hint}</span>}
       </span>
-      {spark && <Spark values={spark} className="shrink-0 max-sm:hidden" />}
+      {spark && <Spark values={spark} className="shrink-0 max-sm:hidden @max-[18rem]:hidden" />}
     </>
   );
-  const look = "group flex h-full items-center gap-3 rounded-xl border bg-card p-4 text-sm shadow-xs";
+  const look = "group @container flex h-full items-center gap-3 rounded-xl border bg-card p-4 text-sm shadow-xs";
   return to ? <Link to={to} className={cn(look, "transition duration-200 hover:-translate-y-0.5 hover:border-primary/40 hover:shadow-md", FOCUS)}>{inside}</Link> : <div className={look}>{inside}</div>;
 }
 

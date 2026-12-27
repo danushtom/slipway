@@ -6,7 +6,7 @@ use futures_util::TryStreamExt;
 use mongodb::bson::{Document, doc, oid::ObjectId};
 
 use crate::{
-    AppState, audit,
+    AppState, ai, audit,
     db::{
         ACTIVITY, ATTACHMENTS, AUDIT, BUILD_TIME, COMMENTS, CONNECTION_TOKENS, CONNECTIONS, Db,
         INVITATIONS, ITEMS, JOBS, KEPT, MAIL_TOKENS, NOTIFICATIONS, ORGS, Op, PACKAGES,
@@ -69,7 +69,7 @@ pub async fn removal_ops(db: &Db, org: &Org) -> ApiResult<(Vec<Op>, Vec<ObjectId
         ops.push(Op::Insert(PURGES, doc! { "_id": project.id }));
         ops.push(live::project_changed(org.id, project.id));
     }
-    for name in [RUNNERS, AUDIT, INVITATIONS] {
+    for name in [RUNNERS, AUDIT, INVITATIONS, ai::CHATS, ai::USE] {
         ops.push(Op::DeleteMany(name, inside.clone()));
     }
     ops.push(Op::DeleteMany(BUILD_TIME, doc! { "payer": org.id }));
@@ -159,6 +159,7 @@ pub async fn delete_account(state: &AppState, user: &User) -> ApiResult<Rest> {
         TOKENS,
         CONNECTIONS,
         "app_codes",
+        ai::CHATS,
         MAIL_TOKENS,
         NOTIFICATIONS,
     ] {

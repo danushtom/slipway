@@ -16,7 +16,7 @@ export interface Note {
 export function affected({ topic, org, project, number }: Note): QueryKey[] {
   if (topic === "resync") return [[]];
   if (topic === "notification") return [["notifications"]];
-  if (topic === "org") return [["org", org], ["orgs"], ["projects", org], ["invitations", org], ["project"]];
+  if (topic === "org") return [["org", org], ["orgs"], ["projects", org], ["invitations", org], ["project"], ["ai", org]];
   if (!project) return [];
   const slug = splitPath(project).org;
   switch (topic) {

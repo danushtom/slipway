@@ -155,6 +155,28 @@ minutes back. At the limit, a running job is stopped and others wait. To make mi
 trouble, all free organisations of one owner share their minutes, one job runs at a time, and where
 the server can send email, that owner has to confirm their address first.
 
+## AI
+
+The assistant and the help inside pages use Claude, a model of Anthropic. Without a key there is no assistant,
+and everything else works as usual. **It was built and tested against a stand-in, never with a real key. Try it
+yourself before customers do.**
+
+1. Make an account at [platform.claude.com](https://platform.claude.com), add credits, and set a monthly limit
+   there that you are fine with.
+2. Make a key and put it into `.env` as `SLIPWAY_AI_KEY`. Keep it out of chats and repositories.
+3. Restart. An admin of each organisation finds the switch under AI. It is off until then.
+
+What it costs: `SLIPWAY_AI_MODEL` is `claude-opus-5-6`, at 4 dollars for a million tokens in and 20 out (December
+2026). A question that looks up two or three things takes about 15,000 tokens in, most of them from the cache at
+a twentieth of the price, and 500 out, so roughly 1 to 5 cents. Pull requests with many changes cost more. That
+is an estimate. `claude-sonnet-5-6` costs half. How many answers a plan includes is in `server/src/plans.rs`, per
+person and month and shared by the organisation. What each used is in the collection `ai_use`.
+
+Anthropic keeps what it is sent for 30 days, which this model requires, and may not train with it. The privacy
+policy, the terms and the processing agreement say so by themselves as soon as a key is set.
+
+AI apps that people connect themselves need no key; see [AI.md](AI.md). An admin can forbid them under AI.
+
 ## All settings
 
 | Name | Default | Purpose |
@@ -174,6 +196,8 @@ the server can send email, that owner has to confirm their address first.
 | `SLIPWAY_RATE_LIMIT` | `10000` | Requests one person may make in 15 minutes |
 | `SLIPWAY_SMTP_URL`, `SLIPWAY_MAIL_FROM` | | How to send email, and from whom |
 | `SLIPWAY_SSO_NAME`, `_ISSUER`, `_CLIENT_ID`, `_CLIENT_SECRET`, `_TRUST_EMAIL` | | Single sign-on |
+| `SLIPWAY_AI_KEY`, `SLIPWAY_AI_MODEL` | no AI, `claude-opus-5-6` | The key for the assistant, and which model answers |
+| `SLIPWAY_AI_URL` | | Only for trying things out: another address for the AI |
 | `SLIPWAY_PRIVATE_HOOKS` | `false` | `true` lets webhooks call addresses in the server's own network, and AI apps describe themselves there |
 
 | `SLIPWAY_LEGAL_NAME`, `_ADDRESS`, `_EMAIL`, `_COUNTRY`, `_OFFICER`, `_HELPERS` | | Who runs the server, for the terms and the privacy policy. See [LEGAL.md](LEGAL.md) |

@@ -29,6 +29,7 @@ use sha2::{Digest, Sha256};
 use super::{Body, Path, iso, object_id};
 use crate::{
     AppState,
+    ai::door::Via,
     auth::{Acting, SessionUser, digest, new_token},
     db::{APP_CLIENTS, CONNECTION_TOKENS, CONNECTIONS, Op},
     error::{ApiError, ApiResult, bad},
@@ -680,10 +681,11 @@ pub async fn acting(state: &AppState, token: &str) -> ApiResult<Acting> {
         .users()
         .find_one(doc! { "_id": connection.user_id })
         .await?;
-    Ok(Acting {
-        user: user.ok_or(WRONG)?,
-        can_write: connection.can_write,
-    })
+    Ok(Acting::new(
+        user.ok_or(WRONG)?,
+        Via::App,
+        connection.can_write,
+    ))
 }
 
 // ---- What is connected ----

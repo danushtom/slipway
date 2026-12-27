@@ -17,6 +17,10 @@ We process the data only as you instruct us. These terms, your settings and what
 
 You make sure that you are allowed to use the data and to give it to us.
 
+?ai If you turn on AI in the settings of your organisation, that is also an instruction: to send what your people ask, and what has to be looked up for the answer, to Anthropic, and to nobody else. You can turn it off again at any time.
+
+If your people connect AI apps of their own, which you can forbid in the same place, the data goes to the companies behind those apps. They work for you or your people then, and not for us.
+
 ## 3. People who work for us
 
 Only people who need the data for their work get to it. They are bound to keep it confidential.

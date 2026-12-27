@@ -62,7 +62,7 @@ function ConfirmReminder() {
   );
 }
 
-export function TopBar({ me, org, children }: { me: User; org?: string; children?: ReactNode }) {
+export function TopBar({ me, org, tools, children }: { me: User; org?: string; /** Beside the bell. */ tools?: ReactNode; children?: ReactNode }) {
   const [editing, setEditing] = useState(false);
   const [tokens, setTokens] = useState(false);
   const signOut = useSignOut();
@@ -76,6 +76,7 @@ export function TopBar({ me, org, children }: { me: User; org?: string; children
       {org && <OrgSwitcher current={org} />}
       {children}
       <div className="ml-auto flex items-center gap-2 max-sm:gap-1">
+        {tools}
         <NotificationBell />
         <DropdownMenu>
           <DropdownMenuTrigger aria-label={`Your account, ${me.name}`} className="grid rounded-full transition duration-150 outline-none hover:ring-3 hover:ring-primary/20 active:scale-95 focus-visible:ring-3 focus-visible:ring-ring/50">

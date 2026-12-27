@@ -42,6 +42,7 @@ const more = {
   audit: later(() => import("./pages/AuditLog"), "AuditLog"),
   dashboard: later(() => import("./pages/DashboardPage"), "DashboardPage"),
   orgSettings: later(() => import("./pages/OrgSettings"), "OrgSettings"),
+  ai: later(() => import("./pages/AiPage"), "AiPage"),
   plan: later(() => import("./pages/PlanPage"), "PlanPage"),
   queries: later(() => import("./pages/Queries"), "Queries"),
   settings: later(() => import("./pages/ProjectSettings"), "ProjectSettings"),
@@ -112,6 +113,7 @@ export function App() {
         <Route path="projects" element={<Projects />} />
         <Route path="members" element={<Members />} />
         <Route path="plan" element={more.plan} />
+        <Route path="ai" element={more.ai} />
         <Route path="audit" element={more.audit} />
         <Route path="settings" element={more.orgSettings} />
       </Route>

@@ -207,7 +207,7 @@ async fn detail(
     }
     let kept: Vec<Kept> = state
         .db
-        .kept()
+        .kept_files()
         .find(doc! { "run_id": run.id })
         .sort(doc! { "_id": 1 })
         .await?
@@ -405,7 +405,7 @@ pub async fn artifact(
     let project = project_for(&state.db, &user, &org, &key, Role::Viewer).await?;
     let run = find(&state, &project, number).await?;
     let filter = doc! { "_id": object_id(&id, "File")?, "run_id": run.id };
-    let kept = state.db.kept().find_one(filter).await?;
+    let kept = state.db.kept_files().find_one(filter).await?;
     let kept = kept.ok_or(ApiError::NotFound("File not found."))?;
     store::send(
         &state.db,

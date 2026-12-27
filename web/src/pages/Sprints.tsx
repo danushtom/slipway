@@ -11,7 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Progress } from "@/components/ui/progress";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { api, projectAt } from "../api";
+import { InWords } from "../ai/InWords";
+import { api, projectAt, splitPath } from "../api";
 import { Burndown } from "../BurndownChart";
 import { CapacityTable } from "../CapacityTable";
 import { Velocity } from "../VelocityChart";
@@ -182,6 +183,7 @@ export function Sprints() {
                   )}
                 </div>
                 {total > 0 && (charts[sprint.id] ?? phase === "Active") && <div className="border-t pt-4"><Burndown path={path} sprint={sprint} /></div>}
+                {total > 0 && (charts[sprint.id] ?? phase === "Active") && <InWords org={splitPath(path).org} part="sprints" kind="sprint" about={{ project: project.key, sprint: sprint.name }} title={phase === "Ended" ? "How it went" : "How it goes"} hint="What is done, what is at risk, and what to talk about, with the items it rests on." action="Put it in words" />}
                 {planning[sprint.id] && <div className="animate-in border-t pt-4 duration-200 fade-in-0 slide-in-from-top-1"><CapacityTable sprint={sprint} /></div>}
               </li>
             );

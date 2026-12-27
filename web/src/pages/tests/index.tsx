@@ -1,7 +1,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { BanIcon, CircleCheckIcon, CircleDashedIcon, CircleSlashIcon, CircleXIcon, ClipboardCheckIcon, DownloadIcon, FileUpIcon, PlayIcon, PlusIcon, XIcon } from "lucide-react";
+import { BanIcon, CircleCheckIcon, CircleDashedIcon, CircleSlashIcon, CircleXIcon, ClipboardCheckIcon, DownloadIcon, FileUpIcon, PlayIcon, PlusIcon, SparklesIcon, XIcon } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
-import { Suspense, lazy, useState } from "react";
+import { Suspense, lazy, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Link, Outlet, useNavigate, useParams } from "react-router";
 import { toast } from "sonner";
@@ -11,7 +11,9 @@ import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { api, projectAt } from "../../api";
+import { useAi } from "../../ai/api";
+import { useDraft } from "../../ai/Write";
+import { api, projectAt, splitPath } from "../../api";
 import { refreshLists, useProject } from "../../data";
 import { formatAgo, formatMoment } from "../../dates";
 import { ExportButton, TransferMenu, download } from "../../exporting";
@@ -101,11 +103,26 @@ export function Cases() {
   );
 }
 
+/** The numbers in "WEB-12, WEB-15". */
+const numbersIn = (keys: string) => keys.split(",").map((n) => Number(n.trim().split("-").at(-1))).filter((n) => Number.isInteger(n) && n > 0);
+
+/** Lets the AI suggest steps. They land in the form, for the person to change. */
+function SuggestSteps({ about, onSteps }: { about: () => object; onSteps: (steps: TestStep[]) => void }) {
+  const { path } = useProject();
+  const { org } = splitPath(path);
+  const { has } = useAi(org);
+  const { busy, wrong, draft } = useDraft(org);
+  if (!has("tests")) return null;
+  const ask = async () => { const made = await draft<{ steps: TestStep[] }>("steps", about()); if (made?.steps?.length) onSteps(made.steps); };
+  return <span className="flex flex-wrap items-center gap-2">{wrong && <ErrorText>{wrong}</ErrorText>}<Button type="button" variant="ghost" size="sm" className="text-primary hover:text-primary" pending={busy} onClick={() => void ask()}><SparklesIcon /> Suggest steps</Button></span>;
+}
+
 function CaseForm({ old, area }: { old: TestCase | null; area: string }) {
   const { path, project, canEdit } = useProject();
   const client = useQueryClient();
   const close = useCloseModal();
   const areas = useAreas();
+  const form = useRef<HTMLFormElement>(null);
   const [steps, setSteps] = useState<TestStep[]>(old?.steps ?? [{ action: "", expected: "" }]);
   const refresh = () => client.invalidateQueries({ queryKey: ["tests", path] });
   const save = useMutation({
@@ -117,11 +134,11 @@ function CaseForm({ old, area }: { old: TestCase | null; area: string }) {
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const items = String(form.get("items")).split(",").map((n) => Number(n.trim().split("-").at(-1))).filter((n) => Number.isInteger(n) && n > 0);
+    const items = numbersIn(String(form.get("items")));
     save.mutate({ title: String(form.get("title")), area: String(form.get("area")).trim(), items, steps: steps.filter((s) => s.action.trim() || s.expected.trim()) });
   }
   return (
-    <form className="grid gap-4" onSubmit={onSubmit}>
+    <form ref={form} className="grid gap-4" onSubmit={onSubmit}>
       <fieldset disabled={!canEdit} className="grid min-w-0 gap-4">
         <Field label="Title"><Input name="title" required maxLength={200} defaultValue={old?.title} placeholder="Reserve a berth for two nights" /></Field>
         <div className="grid gap-4 sm:grid-cols-2">
@@ -130,7 +147,7 @@ function CaseForm({ old, area }: { old: TestCase | null; area: string }) {
           <Field label="Work items it checks (optional)"><Input name="items" defaultValue={old?.items.map((n) => itemName(path, n)).join(", ")} placeholder={`${project.key}-12, ${project.key}-15`} autoComplete="off" /></Field>
         </div>
         <div className="space-y-2">
-          <h3 className="font-medium">Steps</h3>
+          <div className="flex min-h-7 flex-wrap items-center justify-between gap-2"><h3 className="font-medium">Steps</h3>{canEdit && <SuggestSteps about={() => { const data = new FormData(form.current!); return { project: project.key, title: String(data.get("title")), area: String(data.get("area")), items: numbersIn(String(data.get("items"))) }; }} onSteps={(more) => setSteps([...steps.filter((s) => s.action.trim() || s.expected.trim()), ...more])} />}</div>
           <ol className="space-y-2">
             {steps.map((step, i) => (
               <li key={i} className="grid animate-in grid-cols-[1.25rem_1fr_1fr_auto] items-start gap-2 duration-150 fade-in-0">

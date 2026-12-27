@@ -104,6 +104,7 @@ pub fn router() -> Router<AppState> {
             get(sprints::burndown),
         )
         .route("/health", get(health))
+        .merge(crate::ai::routes())
         .route("/auth/signup", post(accounts::sign_up))
         .route("/auth/login", post(accounts::sign_in))
         .route("/auth/logout", post(accounts::sign_out))
@@ -512,7 +513,7 @@ fn cut_page<T>(rows: &mut Vec<T>, limit: usize, cursor: impl Fn(&T) -> String) -
 }
 
 /// Trims text and checks its length in characters.
-fn text(value: &str, label: &str, min: usize, max: usize) -> ApiResult<String> {
+pub fn text(value: &str, label: &str, min: usize, max: usize) -> ApiResult<String> {
     let value = value.trim();
     let length = value.chars().count();
     if length < min {
@@ -528,8 +529,13 @@ fn text(value: &str, label: &str, min: usize, max: usize) -> ApiResult<String> {
     Ok(value.to_owned())
 }
 
-fn object_id(value: &str, label: &str) -> ApiResult<ObjectId> {
+pub fn object_id(value: &str, label: &str) -> ApiResult<ObjectId> {
     ObjectId::parse_str(value).map_err(|_| bad(format!("{label} is not a valid id.")))
+}
+
+/// The day it is, for the server. Where it matters, people say what their own clock says.
+pub fn today() -> chrono::NaiveDate {
+    chrono::Utc::now().date_naive()
 }
 
 pub fn iso(time: DateTime) -> String {

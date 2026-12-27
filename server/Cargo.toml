@@ -2,9 +2,10 @@
 name = "slipway"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.94.1"
 
 [dependencies]
+anthropic = { version = "0.5", default-features = false, features = ["rustls", "rt-tokio"] }
 argon2 = { version = "0.5", features = ["std"] }
 base64 = "0.22"
 axum = { version = "0.8", features = ["macros"] }

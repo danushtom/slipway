@@ -25,10 +25,14 @@ use tower::{Layer, ServiceExt};
 
 #[path = "api/ai.rs"]
 mod ai;
+#[path = "api/assistant.rs"]
+mod assistant;
 #[path = "api/machines.rs"]
 mod machines;
 #[path = "api/own.rs"]
 mod own;
+#[path = "api/pretend.rs"]
+mod pretend;
 
 const PASSWORD: &str = "correct horse battery";
 
@@ -337,6 +341,7 @@ where
         rate_limit: 10_000,
         secure_cookie: false,
         operator: None,
+        ai: None,
     };
     change(&mut config);
     let db = Db::connect(&config.mongo_uri, &config.db_name)

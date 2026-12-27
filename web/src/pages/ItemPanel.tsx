@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ApiError, api } from "../api";
+import { InWords } from "../ai/InWords";
+import { WriteButton } from "../ai/Write";
+import { ApiError, api, splitPath } from "../api";
 import type { Activity, Item, ItemDetail, ItemFields, Kind, ProjectPath } from "../api";
 import { Attachments } from "../Attachments";
 import { useActivity, useAddComment, useComments, useCreateItem, useDeleteItem, useFollow, useItems, useUpdateItem } from "../data";
@@ -120,12 +122,13 @@ function TextFields({ item, context }: PartProps) {
       <Field label="Title">
         <Input required maxLength={200} readOnly={!context.canEdit} value={shown.title} onChange={(e) => edit({ title: e.target.value })} />
       </Field>
-      <Field label="Description">
+      <div className="grid gap-1.5">
+        <div className="flex min-h-7 items-center justify-between gap-2"><label htmlFor="item-description" className="font-medium">Description</label>{context.canEdit && <WriteButton org={splitPath(context.path).org} part="items" kind="item" about={() => ({ project: context.project.key, type: item.type, title: shown.title, text: shown.description })} current={shown.description} onUse={(description) => edit({ description })} hint="What should it say or answer?" />}</div>
         <MentionBox
-          rows={6} maxLength={20000} readOnly={!context.canEdit} placeholder={context.canEdit ? "What is it about? Type @ to mention someone." : undefined}
+          id="item-description" rows={6} maxLength={20000} readOnly={!context.canEdit} placeholder={context.canEdit ? "What is it about? Type @ to mention someone." : undefined}
           value={shown.description} people={context.project.members} onChange={(description) => edit({ description })}
         />
-      </Field>
+      </div>
       {overtaken && (
         <ErrorText>Someone else changed this text while you were editing. Saving replaces their version; discarding shows it.</ErrorText>
       )}
@@ -307,6 +310,7 @@ function Comments({ item, context }: PartProps) {
   return (
     <section>
       <h3 className="mb-2 font-medium">Discussion</h3>
+      {(comments.length >= 3 || item.description.length > 800) && <InWords org={splitPath(context.path).org} part="summaries" kind="summary" about={{ item: itemName(context.path, item.number) }} title="In short" hint="What was decided, what is open, and who waits for whom." action="Sum it up" className="mb-4" />}
       {context.canEdit && (
         <form className={cn("mb-4 grid gap-2 rounded-lg transition-shadow duration-150", dropping && "ring-2 ring-primary ring-offset-4")} onSubmit={(e) => { e.preventDefault(); send(); }} {...target}>
           <MentionBox

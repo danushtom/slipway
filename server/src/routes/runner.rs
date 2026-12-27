@@ -244,7 +244,7 @@ async fn assignment(state: &AppState, job: &RunJob, token: String) -> ApiResult<
 
     let filter = doc! { "run_id": run.id, "job": { "$in": &job.needs } };
     let inputs: Vec<Kept> = db
-        .kept()
+        .kept_files()
         .find(filter)
         .sort(doc! { "_id": 1 })
         .await?
@@ -506,7 +506,7 @@ pub async fn input(
     let filter = doc! {
         "_id": object_id(&file, "File")?, "run_id": job.run_id, "job": { "$in": &job.needs },
     };
-    let kept = state.db.kept().find_one(filter).await?;
+    let kept = state.db.kept_files().find_one(filter).await?;
     let kept = kept.ok_or(ApiError::NotFound("File not found."))?;
     store::send(
         &state.db,

@@ -74,7 +74,7 @@ pub async fn list(
     let all: Vec<Package> = all.try_collect().await?;
     let files = doc! { "project_id": project.id, "kept_for": "package" };
     let files: Vec<Kept> = db
-        .kept()
+        .kept_files()
         .find(files)
         .sort(doc! { "name": 1 })
         .await?
@@ -147,14 +147,19 @@ async fn files_of(db: &Db, project: &Project, name: &str, version: &str) -> ApiR
     let filter = doc! {
         "project_id": project.id, "kept_for": "package", "package": name, "version": version,
     };
-    Ok(db.kept().find(filter).await?.try_collect().await?)
+    Ok(db.kept_files().find(filter).await?.try_collect().await?)
 }
 
 async fn send(state: &AppState, project: &Project, name: &str, file: &str) -> ApiResult<Response> {
     let filter = doc! {
         "project_id": project.id, "kept_for": "package", "package": name, "name": file,
     };
-    let kept = state.db.kept().find_one(filter).await?.ok_or(MISSING)?;
+    let kept = state
+        .db
+        .kept_files()
+        .find_one(filter)
+        .await?
+        .ok_or(MISSING)?;
     store::send(
         &state.db,
         kept.id,

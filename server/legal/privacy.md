@@ -17,10 +17,19 @@ We are responsible for your account and for running the service. What is inside 
 | Access tokens and connected apps, with the time of their last use. We only store a scrambled form of the tokens | Letting them in, and letting you see and remove them | Our contract with you |
 | Your IP address, in memory for up to 15 minutes | Stopping people who guess passwords or overload the service | Legitimate interest in security |
 | The version of the terms you agreed to, and when | Being able to show that you did | Legal obligation and legitimate interest |
+?ai | What you ask the assistant and what it answers, if your organisation uses it | Answering you, and letting you go on later. Only you can open it | Our contract with you |
 ?mail | Your email address | Links for signing in, invitations, and news about your work, which you can turn off in your profile or in every such email | Our contract with you, and legitimate interest |
 ?sso | From {{sso}}, if you sign in with it: your name, email address, and an identifier | Signing in | Our contract with you |
 
 You need to give your name and email address, and choose a way to sign in, to have an account. Everything else is up to you. The service makes no automated decisions about you that have legal or similar effects.
+
+## AI
+
+?ai Some organisations use the AI in Slipway: an assistant that answers questions, and help with writing. It is off until an admin turns it on, and each part of it can be turned off by itself. When someone uses it, their question and what has to be looked up for the answer, such as work items, pages or changes to code, go to Anthropic, PBC in the United States, which makes the AI model Claude and processes this for us. Anthropic may not train models with it, and deletes it within 30 days, unless it has to look into misuse or the law requires more. The AI only gets to see what the person who asks may see, and it changes nothing before that person says yes. It can be wrong, and it decides nothing about anybody.
+
+People can also connect AI apps of their own, unless an admin of the organisation forbids it. Such an app then sees and does what the person who connected it may. What it reads goes to the company behind the app, under the terms that the person has with that company.
+
+Some things are pointed out as unusual, by fixed rules and without AI.
 
 ## Cookies
 
@@ -43,6 +52,7 @@ If data goes to a country with weaker protection than your own, we make sure tha
 |---|---|
 | Account, tokens, connected apps | You delete them |
 | Sessions | You sign out, or after 14 days |
+?ai | Conversations with the assistant | You delete them, or 30 days after you last used them |
 | Content of an organisation | The organisation deletes it |
 | Notifications | 90 days |
 | The address of someone who was invited | They join, or after 7 days |

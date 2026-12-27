@@ -47,6 +47,8 @@ We confirm that we got the report, look at it without undue delay and tell you w
 
 You can connect the service to others, such as AI apps, webhooks, runners and Git programs. That is your choice. What you connect gets the data and the rights you give it, and the terms of its provider apply. We are not responsible for what it does. AI can be wrong: check what it writes or changes before you rely on it.
 
+?ai The same goes for the assistant and the drafts in Slipway itself. Nothing is saved, sent or changed by them unless you say so, and then it counts as done by you. Do not let them decide about people.
+
 ## 7. Plans and payment
 
 What each plan includes is shown in the service. Nothing costs money unless we show you the price, with taxes, before you order and you expressly agree to pay it. If you do, the terms shown there apply as well, including how to cancel. Legal rights of consumers to withdraw from a contract are not affected.

@@ -59,3 +59,6 @@ export function useReveal<T>(list: T[], step = 30) {
     },
   };
 }
+
+/** For the first field of a form that someone just asked for. Give it as `ref`. */
+export const focusFirst = (field: HTMLElement | null) => field?.focus();

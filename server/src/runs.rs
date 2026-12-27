@@ -462,7 +462,7 @@ pub async fn sweep(state: &AppState, silence: Duration) -> ApiResult<()> {
     }
     let expired = doc! { "expires_at": { "$lte": now } };
     let expired: Vec<Kept> = db
-        .kept()
+        .kept_files()
         .find(expired)
         .limit(100)
         .await?

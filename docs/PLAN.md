@@ -134,6 +134,8 @@ Done when: two users can plan a sprint and move work across the board, and the A
   test cases, pages and invitations. Export of every list, and of a whole project
 - An MCP server with which AI apps work as the person who connected them, and a sign-in for them.
   See [AI.md](AI.md)
+- An assistant that works through the same tools and asks before it changes anything, help inside pages, and
+  "Worth a look", which finds what is stuck or failing by plain rules
 - Positions of people, such as Developer
 
 ### 9. Ready for strangers (built)

@@ -10,6 +10,7 @@ import { useOrg } from "./OrgShell";
 
 const WHAT: Record<string, string> = {
   "org.renamed": "renamed the organisation to",
+  "ai.on": "turned on AI", "ai.off": "turned off AI", "ai.parts": "chose the parts of AI:", "ai_apps.on": "allowed AI apps from outside", "ai_apps.off": "no longer allows AI apps from outside",
   "org.plan": "switched to the plan",
   "org.build_machines": "set the use of our build machines to",
   "member.invited": "invited",

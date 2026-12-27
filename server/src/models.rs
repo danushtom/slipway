@@ -28,6 +28,9 @@ pub struct User {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agreed: Option<Agreement>,
     pub created_at: DateTime,
+    /// Who works through the API in their name. Never stored.
+    #[serde(skip)]
+    pub via: crate::ai::door::Via,
 }
 
 /// Someone's yes to the terms, to be able to show it later.
@@ -122,6 +125,8 @@ pub struct Org {
     /// Keeps its pipelines off the build machines of this server.
     #[serde(default)]
     pub own_machines_only: bool,
+    #[serde(default = "crate::ai::settings_at_first")]
+    pub ai: crate::ai::settings::Settings,
     pub created_at: DateTime,
 }
 
@@ -660,6 +665,7 @@ impl User {
             mail_me: false,
             sso: None,
             agreed: None,
+            via: Default::default(),
             created_at: DateTime::now(),
         }
     }

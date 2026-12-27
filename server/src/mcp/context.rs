@@ -37,9 +37,13 @@ impl From<&str> for Trouble {
 
 pub type Answer<T = Value> = Result<T, Trouble>;
 
+#[derive(Clone)]
 pub struct Context {
     api: Router,
     acting: Acting,
+    /// The one organisation it can reach. AI apps can reach all that their person belongs to, but
+    /// the assistant belongs to the organisation it was opened in.
+    only: Option<String>,
     pub base_url: String,
 }
 
@@ -53,7 +57,28 @@ impl Context {
         Self {
             api,
             acting,
+            only: None,
             base_url,
+        }
+    }
+
+    /// The same, for one organisation.
+    pub fn within(&self, org: &str) -> Self {
+        Self {
+            only: Some(org.to_lowercase()),
+            ..self.clone()
+        }
+    }
+
+    /// Whether an address belongs to where it may go.
+    fn reaches(&self, path: &str) -> bool {
+        let Some(only) = &self.only else { return true };
+        let path = path.split('?').next().unwrap_or_default();
+        let mut parts = path.split('/').skip(1);
+        match (parts.next(), parts.next()) {
+            (Some("orgs"), None) | (Some("me"), _) => true,
+            (Some("orgs"), Some(org)) => org.eq_ignore_ascii_case(only),
+            _ => false,
         }
     }
 
@@ -66,6 +91,9 @@ impl Context {
     }
 
     pub async fn raw(&self, method: Method, path: &str, kind: &str, body: Body) -> Answer<Bytes> {
+        if !self.reaches(path) {
+            return Err("That is outside the organisation that is open here.".into());
+        }
         let request = Request::builder()
             .method(method)
             .uri(path)
@@ -117,6 +145,9 @@ impl Context {
         let mut all = Vec::new();
         for org in self.get::<Vec<Value>>("/orgs").await? {
             let slug = org["slug"].as_str().unwrap_or_default();
+            if self.only.as_deref().is_some_and(|only| only != slug) {
+                continue;
+            }
             let projects = self.get(&format!("/orgs/{slug}/projects")).await?;
             all.push((org, projects));
         }

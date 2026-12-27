@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { cn } from "@/lib/utils";
+import { useAi } from "../ai/api";
 import { api } from "../api";
 import type { Org, PlanId } from "../api";
 import { useTitle } from "../hooks";
@@ -26,6 +27,7 @@ function Usage({ label, used, limit, format = String }: { label: string; used: n
 
 export function PlanPage() {
   const { org, isAdmin, isOwner } = useOrg();
+  const ai = useAi(org.slug).state?.ready;
   const client = useQueryClient();
   const invitations = useQuery({ queryKey: ["invitations", org.slug], queryFn: () => api.invitations(org.slug), enabled: isAdmin });
   const change = useMutation({
@@ -63,7 +65,8 @@ export function PlanPage() {
                 <h2 className="mb-3 flex items-center justify-between text-base font-semibold">{NAMES[plan.id]}{active && <Badge>Current</Badge>}</h2>
                 <ul className="grid gap-1.5">
                   {[`${plan.people ?? "Unlimited"} people`, `${plan.projects ?? "Unlimited"} projects`, plan.storage === null ? "Unlimited files" : `${formatSize(plan.storage)} of files`,
-                    ...(org.build_machines ? [`${plan.build_minutes.toLocaleString()} build minutes a month`, `${plan.builds_at_once} ${plan.builds_at_once === 1 ? "job" : "jobs"} at a time on our machines`] : [])].map((line) => (
+                    ...(org.build_machines ? [`${plan.build_minutes.toLocaleString()} build minutes a month`, `${plan.builds_at_once} ${plan.builds_at_once === 1 ? "job" : "jobs"} at a time on our machines`] : []),
+                    ...(ai ? [`${plan.answers} AI answers a month for each person`] : [])].map((line) => (
                     <li key={line} className="flex items-center gap-2"><CheckIcon className="size-4 text-primary" aria-hidden="true" /> {line}</li>
                   ))}
                 </ul>

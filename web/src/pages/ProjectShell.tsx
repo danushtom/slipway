@@ -6,7 +6,9 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { api, uploadFile } from "../api";
+import { AssistantButton, AssistantPanel } from "../ai/Panel";
+import { WriteButton } from "../ai/Write";
+import { api, splitPath, uploadFile } from "../api";
 import type { ItemFields, Kind, Project, ProjectPath, Sprint, User } from "../api";
 import { ProjectProvider, useCreateItem } from "../data";
 import type { NewItemFields, ProjectContext } from "../data";
@@ -27,6 +29,7 @@ import { TopBar } from "./TopBar";
 let drafts = 0;
 
 interface NewItemProps {
+  path: ProjectPath;
   project: Project;
   sprints: Sprint[];
   defaults: Partial<ItemFields>;
@@ -38,16 +41,15 @@ function NewItemForm(props: NewItemProps) {
   const [kind, setKind] = useState<Kind>(props.defaults.type ?? "story");
   const [assignee, setAssignee] = useState(props.defaults.assignee_id ?? "");
   const [sprint, setSprint] = useState(props.defaults.sprint_id ?? "");
+  const [title, setTitle] = useState(props.defaults.title ?? "");
   const [description, setDescription] = useState(props.defaults.description ?? "");
   const { files, setFiles, add, dropping, target } = useWaitingFiles();
   function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const read = (name: string) => String(form.get(name) ?? "");
     props.onSubmit({
       ...props.defaults,
       type: kind,
-      title: read("title"),
+      title,
       description,
       mentions: mentionedIn(description, props.project.members),
       assignee_id: assignee || null,
@@ -57,7 +59,7 @@ function NewItemForm(props: NewItemProps) {
   }
   return (
       <form onSubmit={onSubmit} className={cn("grid gap-4 rounded-lg transition-shadow duration-150", dropping && "ring-2 ring-primary ring-offset-8")} {...target}>
-        <Field label="Title"><Input name="title" defaultValue={props.defaults.title} required maxLength={200} /></Field>
+        <Field label="Title"><Input value={title} onChange={(e) => setTitle(e.target.value)} required maxLength={200} /></Field>
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Type">
             <SearchSelect label="Type" value={kind} onChange={(value) => setKind(value as Kind)} options={kindOptions()} />
@@ -75,9 +77,10 @@ function NewItemForm(props: NewItemProps) {
             />
           </Field>
         </div>
-        <Field label="Description (optional)">
-          <MentionBox rows={5} maxLength={20000} placeholder="Type @ to mention someone." value={description} people={props.project.members} onChange={setDescription} />
-        </Field>
+        <div className="grid gap-1.5">
+          <div className="flex min-h-7 items-center justify-between gap-2"><label htmlFor="new-description" className="font-medium">Description (optional)</label><WriteButton org={splitPath(props.path).org} part="items" kind="item" about={() => ({ project: props.project.key, type: kind, title, text: description })} current={description} onUse={setDescription} hint="What do you know already? Such as: happens on phones, since the last release" /></div>
+          <MentionBox id="new-description" rows={5} maxLength={20000} placeholder="Type @ to mention someone." value={description} people={props.project.members} onChange={setDescription} />
+        </div>
         <WaitingFiles files={files} onRemove={(file) => setFiles((all) => all.filter((f) => f !== file))} />
         <div className="flex items-center justify-between gap-2">
           <AttachButton onFiles={add} />
@@ -166,7 +169,7 @@ export function ProjectShell({ me }: { me: User }) {
     <ProjectProvider value={context}>
     {/* Clipped, or the window gets scrollbars for a moment while a page slides in. */}
     <div className="flex h-dvh flex-col overflow-hidden">
-      <TopBar me={me} org={org}>
+      <TopBar me={me} org={org} tools={<AssistantButton org={org} />}>
         <span className="flex min-w-0 items-center gap-2"><ProjectKey>{key}</ProjectKey><span className="truncate max-sm:sr-only">{project.data.name}</span></span>
         {/* On a narrow screen there is no room for the menu at the side. */}
         <div className="contents lg:hidden"><TabNav label="Project" tabs={sectionsFor(isAdmin).flat().map(({ path: to, label }) => [to, label])} /></div>
@@ -177,10 +180,11 @@ export function ProjectShell({ me }: { me: User }) {
         {Number.isInteger(open) && open > 0 && (
           <ItemPanel key={`${path}-${open}`} number={open} context={context} onClose={closeItem} />
         )}
+        <AssistantPanel org={org} />
       </div>
       {draft && (
         <Modal key={draft.id} title="New item" onClose={() => setDraft((current) => (current === draft ? null : current))}>
-          <NewItemForm project={project.data} sprints={context.sprints} defaults={draft.values} onSubmit={createItem} />
+          <NewItemForm path={path} project={project.data} sprints={context.sprints} defaults={draft.values} onSubmit={createItem} />
         </Modal>
       )}
     </div>
