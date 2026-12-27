@@ -22,14 +22,15 @@ export function affected({ topic, org, project, number }: Note): QueryKey[] {
   switch (topic) {
     case "item":
       return [
-        ...["items", "item-search", "sprint-progress", "burndown", "search", "breakdown", "capacity", "velocity"].map((name) => [name, project]),
+        ...["items", "item-search", "sprint-progress", "burndown", "search", "breakdown", "capacity", "velocity", "flow"].map((name) => [name, project]),
+        ["overview", slug],
         // Without a number, many items changed at once.
         ...["item", "activity", "attachments", "comments"].map((name) => (number ? [name, project, number] : [name, project])),
       ];
     case "code":
-      return ["repos", "code", "pulls", "pull", "item-code"].map((name) => [name, project]);
+      return [["overview", slug], ...["repos", "code", "pulls", "pull", "item-code"].map((name) => [name, project])];
     case "run":
-      return ["runs", "run", "pull", "environments", "secrets"].map((name) => [name, project]);
+      return [["overview", slug], ...["runs", "run", "pull", "environments", "secrets"].map((name) => [name, project])];
     case "page":
       return [["pages", project], ["page", project]];
     case "test":
@@ -39,13 +40,13 @@ export function affected({ topic, org, project, number }: Note): QueryKey[] {
     case "comment":
       return [["comments", project, number], ["attachments", project, number]];
     case "sprint":
-      return ["sprints", "sprint-progress", "burndown", "items", "capacity", "velocity", "search"].map((name) => [name, project]);
+      return ["sprints", "sprint-progress", "burndown", "items", "capacity", "velocity", "search"].map((name): QueryKey => [name, project]).concat([["overview", slug]]);
     case "query":
       return [["queries", project]];
     case "dashboard":
       return [["dashboards", project]];
     case "project":
-      return [["project", project], ["projects", slug], ["org", slug]];
+      return [["project", project], ["projects", slug], ["org", slug], ["overview", slug]];
     default:
       // A newer server can send notes that a page loaded before the update knows nothing of.
       return [];

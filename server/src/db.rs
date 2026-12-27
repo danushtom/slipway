@@ -153,6 +153,10 @@ impl Db {
     pub fn comments(&self) -> Collection<Comment> {
         self.db.collection(COMMENTS)
     }
+    /// Records of one kind as they are stored, for adding them up.
+    pub fn records(&self, name: &str) -> Collection<Document> {
+        self.raw(name)
+    }
     pub fn activity(&self) -> Collection<Activity> {
         self.db.collection(ACTIVITY)
     }

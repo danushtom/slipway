@@ -156,7 +156,17 @@ export interface SavedQuery {
   definition: Definition;
 }
 
-export type WidgetKind = "count" | "breakdown" | "list" | "burndown" | "velocity";
+export type WidgetKind = "count" | "breakdown" | "list" | "burndown" | "velocity" | "flow";
+export interface FlowWeek { /** Its Monday. */ from: string; created: number; finished: number }
+export interface OverviewItem { project: string; number: number; type: Kind; title: string; priority: number; state: string; category: "todo" | "active" | "done"; updated_at: string }
+/** How all projects that someone can open are doing. */
+export interface Overview {
+  projects: { key: string; name: string; all: number; done: number; active: number; bugs: number }[]; weeks: FlowWeek[];
+  people: { id: string; name: string; photo: string | null; n: number; active: number; /** Where they have most to do. */ project: string }[];
+  sprints: { id: string; project: string; name: string; goal: string; start: string; end: string; all: number; done: number }[];
+  mine: { count: number; items: OverviewItem[] }; still: { count: number; items: OverviewItem[] };
+  runs: { project: string; passed: number; failed: number }[]; pulls: { project: string; n: number; /** Reviews that whoever looks has not given yet. */ mine: number }[];
+}
 
 export interface Widget {
   id: string;
@@ -452,6 +462,8 @@ export const api = {
     request<ItemPage>("POST", `${projectAt(path)}/search`, body, signal),
   breakdown: (path: ProjectPath, body: { definition: Definition; today: string; tz: string; by: string }) =>
     request<Group[]>("POST", `${projectAt(path)}/breakdown`, body),
+  overview: (org: string, today: string, tz: string) => request<Overview>("GET", `/orgs/${encodeURIComponent(org)}/overview?${new URLSearchParams({ today, tz })}`),
+  flow: (path: ProjectPath, today: string, tz: string) => request<FlowWeek[]>("GET", `${projectAt(path)}/flow?${new URLSearchParams({ today, tz })}`),
   dashboards: (path: ProjectPath) => request<Dashboard[]>("GET", `${projectAt(path)}/dashboards`),
   createDashboard: (path: ProjectPath, body: Pick<Dashboard, "name" | "widgets">) =>
     request<Dashboard>("POST", `${projectAt(path)}/dashboards`, body),

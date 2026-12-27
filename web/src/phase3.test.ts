@@ -5,7 +5,7 @@ import { averageVelocity, capacityOf, workingDays } from "./capacity";
 import { withChanges } from "./lists";
 import { affected } from "./live";
 import { mentionAt, mentionedIn, splitMentions } from "./mentions";
-import { NOT_FINISHED, columnsOf, runnable, sortsOf } from "./queries";
+import { fromLink, queriesWith, NOT_FINISHED, columnsOf, runnable, sortsOf } from "./queries";
 import { formatSize } from "./sizes";
 import { canMove } from "./states";
 
@@ -59,10 +59,18 @@ describe("live notes", () => {
     const keys = affected({ topic: "item", project: "acme/WEB", number: 4 });
     expect(keys).toContainEqual(["items", "acme/WEB"]);
     expect(keys).toContainEqual(["item", "acme/WEB", 4]);
-    expect(keys.every((key) => key[1] === "acme/WEB")).toBe(true);
+    expect(keys).toContainEqual(["overview", "acme"]);
+    expect(keys.every((key) => key[1] === "acme/WEB" || key[0] === "overview")).toBe(true);
     expect(affected({ topic: "comment", project: null })).toEqual([]);
     expect(affected({ topic: "from the future" as "item", project: "acme/WEB" })).toEqual([]);
   });
+});
+
+it("reads links out of charts, and nothing else", () => {
+  const link = queriesWith("assignee", null);
+  const read = fromLink(new URLSearchParams(link.split("?")[1]).get("where"));
+  expect(read?.conditions).toEqual([{ field: "category", test: "is_not", values: ["done"] }, { field: "assignee", test: "is", values: [null] }]);
+  expect([null, "", "{", "{}", '{"match":"all","conditions":[{"field":1}]}', '{"match":"none","conditions":[]}'].map(fromLink)).toEqual(Array(6).fill(null));
 });
 
 it("writes sizes the way people read them", () => {

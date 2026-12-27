@@ -14,6 +14,7 @@ mod items;
 mod notifications;
 pub mod oauth;
 pub mod orgs;
+mod overview;
 mod own;
 mod packages;
 mod pages;
@@ -376,6 +377,8 @@ pub fn router() -> Router<AppState> {
         .route("/orgs/{org}/invitations/{id}", delete(invitations::revoke))
         .route("/invitations/{token}", get(invitations::preview))
         .route("/invitations/{token}/accept", post(invitations::accept))
+        .route("/orgs/{org}/overview", get(overview::show))
+        .route("/orgs/{org}/projects/{key}/flow", get(overview::flow))
         .route(
             "/orgs/{org}/projects",
             get(projects::list).post(projects::create),

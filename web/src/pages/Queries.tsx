@@ -18,7 +18,7 @@ import { useDebounced, useTitle } from "../hooks";
 import { flatten } from "../lists";
 import { LineSkeletons, LoadMore, RowSkeletons } from "../loading";
 import { MultiSelect } from "../MultiSelect";
-import { NOT_FINISHED, TESTS, columnsOf, runnable, sortsOf, takesValue } from "../queries";
+import { NOT_FINISHED, TESTS, columnsOf, fromLink, runnable, sortsOf, takesValue } from "../queries";
 import type { Column } from "../queries";
 import { fromKey, toKey, useSearch, valuesOf } from "../search";
 import { SearchSelect } from "../SearchSelect";
@@ -37,21 +37,23 @@ export function Queries() {
     setParams((current) => {
       if (next) current.set("saved", next);
       else current.delete("saved");
+      current.delete("where");
       return current;
     });
 
   if (queries.isPending) return <LineSkeletons />;
   if (queries.isError && !queries.data) return <ErrorText>{queries.error.message}</ErrorText>;
-  return <Editor key={saved?.id ?? "new"} saved={saved} all={queries.data ?? []} onOpen={open} />;
+  const where = saved ? null : params.get("where");
+  return <Editor key={saved?.id ?? `new ${where}`} saved={saved} start={fromLink(where)} all={queries.data ?? []} onOpen={open} />;
 }
 
-function Editor({ saved, all, onOpen }: { saved: SavedQuery | null; all: SavedQuery[]; onOpen: (id: string | null) => void }) {
+function Editor({ saved, start, all, onOpen }: { saved: SavedQuery | null; /** What a link asked for. */ start: Definition | null; all: SavedQuery[]; onOpen: (id: string | null) => void }) {
   const { me, project, path, canEdit } = useProject();
   const client = useQueryClient();
   /** What was changed here and not saved yet. Without it, others' changes show at once. */
   const [draft, setDraft] = useState<Definition | null>(null);
   const [naming, setNaming] = useState(false);
-  const definition = draft ?? saved?.definition ?? NOT_FINISHED;
+  const definition = draft ?? saved?.definition ?? start ?? NOT_FINISHED;
   const mine = !saved || saved.owner_id === me.id || project.role === "admin";
   const settle = (query: SavedQuery) => {
     client.setQueryData<SavedQuery[]>(["queries", path], (old) => old && [...old.filter((q) => q.id !== query.id), query].sort((a, b) => a.name.localeCompare(b.name)));

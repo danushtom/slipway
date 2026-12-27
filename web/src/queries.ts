@@ -61,3 +61,20 @@ export function runnable(definition: Definition, project: Pick<Project, "fields"
 
 export const EVERYTHING: Definition = { match: "all", conditions: [], sort: null };
 export const NOT_FINISHED: Definition = { match: "all", conditions: [{ field: "category", test: "is_not", values: ["done"] }], sort: null };
+
+/** The address of the queries page with this already chosen, for links out of charts. */
+export function queryLink(definition: Definition) {
+  return `queries?where=${encodeURIComponent(JSON.stringify(definition))}`;
+}
+/** Items that are not finished and have one more thing in common. Nobody and nothing is null. */
+export const queriesWith = (field: string, value: Condition["values"][number]) => queryLink({ ...NOT_FINISHED, conditions: [...NOT_FINISHED.conditions, { field, test: "is", values: [value] }] });
+/** Reads what such a link asks for. Someone may have changed it, so anything odd is left out. */
+export function fromLink(text: string | null): Definition | null {
+  try {
+    const read = JSON.parse(text ?? "null") as Definition | null;
+    const fine = read && (read.match === "all" || read.match === "any") && Array.isArray(read.conditions) && read.conditions.length <= 20 && read.conditions.every((one) => typeof one?.field === "string" && typeof one.test === "string" && Array.isArray(one.values));
+    return fine ? { match: read.match, conditions: read.conditions.map(({ field, test, values }) => ({ field, test, values })), sort: null } : null;
+  } catch {
+    return null;
+  }
+}

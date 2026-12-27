@@ -2035,6 +2035,92 @@ async fn burndown_adds_up_every_change() {
 }
 
 #[tokio::test]
+async fn the_overview_adds_up_what_someone_can_open() {
+    with_app(|guest| async move {
+        let ada = ada_with_project(&guest).await;
+        ada.create_project("acme", "sec").await;
+        let ben = guest.sign_up("Ben").await;
+        ada.bring_in(&ben, "acme", "member").await;
+        let body = json!({ "user_id": ben.id().await, "role": "member" });
+        assert!(
+            ada.post("/orgs/acme/projects/WEB/members", body)
+                .await
+                .0
+                .is_success()
+        );
+        let mine = ben.id().await;
+        let a = ada
+            .item(json!({ "type": "bug", "title": "A", "assignee_id": mine }))
+            .await;
+        ada.item(json!({ "type": "task", "title": "B" })).await;
+        ada.item(json!({ "type": "task", "title": "Born finished", "state": "done" }))
+            .await;
+        let secret = json!({ "type": "task", "title": "Secret" });
+        ada.post("/orgs/acme/projects/SEC/items", secret).await;
+        let today = chrono::Utc::now().date_naive();
+        let path = format!("/orgs/acme/overview?today={today}&tz=UTC");
+        let page = ada.get(&path).await.1;
+        assert_eq!(page["projects"].as_array().unwrap().len(), 2);
+        let last = |page: &Value| page["weeks"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(
+            (&last(&page)["created"], &last(&page)["finished"]),
+            (&json!(4), &json!(1))
+        );
+        // Ben sees the project that he is in, and hears nothing of the other.
+        let page = ben.get(&path).await.1;
+        assert!(
+            !page.to_string().contains("SEC") && !page.to_string().contains("Secret"),
+            "{page}"
+        );
+        assert_eq!(
+            (
+                &page["mine"]["count"],
+                &page["mine"]["items"][0]["number"],
+                &page["people"][0]["project"]
+            ),
+            (&json!(1), &json!(a), &json!("WEB"))
+        );
+        assert_eq!(
+            (
+                &page["projects"][0]["all"],
+                &page["projects"][0]["done"],
+                &page["projects"][0]["bugs"]
+            ),
+            (&json!(3), &json!(1), &json!(1))
+        );
+        // Finishing something moves it, and opening it again takes it back.
+        let moved = |state: &'static str| {
+            ada.post(
+                format!("/orgs/acme/projects/WEB/items/{a}/move").leak(),
+                json!({ "state": state }),
+            )
+        };
+        moved("done").await;
+        let flow = format!("/orgs/acme/projects/WEB/flow?today={today}&tz=Asia/Kolkata");
+        let weeks = ben.get(&flow).await.1;
+        assert_eq!(weeks[11]["finished"], 2, "{weeks}");
+        moved("doing").await;
+        assert_eq!(ben.get(&flow).await.1[11]["finished"], 1);
+        assert_eq!(
+            ben.get(&format!("/orgs/acme/projects/SEC/flow?today={today}"))
+                .await
+                .0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            ben.get(&format!("/orgs/acme/overview?today={today}&tz=Mars/Base"))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(guest.get(&path).await.0, StatusCode::UNAUTHORIZED);
+        let eve = guest.sign_up("Eve").await;
+        assert_eq!(eve.get(&path).await.0, StatusCode::NOT_FOUND);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn attachments() {
     with_app(|guest| async move {
         let ada = ada_with_project(&guest).await;

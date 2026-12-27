@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeftIcon, ArrowRightIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -10,15 +10,15 @@ import { NativeSelect } from "@/components/ui/native-select";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { api } from "../api";
-import type { Dashboard, Definition, Widget, WidgetKind } from "../api";
+import type { Dashboard, Definition, ProjectPath, Widget, WidgetKind } from "../api";
 import { Burndown } from "../BurndownChart";
-import { TEAL, round } from "../charts";
+import { TEAL, round, timeZone } from "../charts";
 import { useProject } from "../data";
 import { useGlide, useTitle, useToday } from "../hooks";
 import { flatten } from "../lists";
 import { LineSkeletons, ProjectSkeleton } from "../loading";
 import { changeNow, pendingId } from "../pending";
-import { NOT_FINISHED, runnable } from "../queries";
+import { NOT_FINISHED, queryLink, runnable } from "../queries";
 import { labelOf, useBreakdown, useSearch } from "../search";
 import { SearchSelect } from "../SearchSelect";
 import { StateBadge } from "../states";
@@ -26,6 +26,7 @@ import { ConfirmButton, Count, Empty, ErrorText, Field, KindIcon, Modal, PageHea
 import { Velocity } from "../VelocityChart";
 import { shifted } from "../WorkflowEditor";
 import { ItemLink } from "./FilterBar";
+import { Weeks } from "./Overview";
 
 const KINDS: { id: WidgetKind; label: string }[] = [
   { id: "count", label: "Number of items" },
@@ -33,6 +34,7 @@ const KINDS: { id: WidgetKind; label: string }[] = [
   { id: "list", label: "List of items" },
   { id: "burndown", label: "Burndown of the current sprint" },
   { id: "velocity", label: "Velocity" },
+  { id: "flow", label: "New and finished items by week" },
 ];
 const usesItems = (kind: WidgetKind) => kind === "count" || kind === "breakdown" || kind === "list";
 const widget = (kind: WidgetKind, title: string, part: Partial<Widget> = {}): Widget => ({ id: pendingId(), kind, title, wide: false, query_id: null, by: null, measure: "items", ...part });
@@ -43,6 +45,7 @@ const starter = (): Widget[] => [
   widget("breakdown", "Open items by person", { by: "assignee" }),
   widget("breakdown", "Open items by priority", { by: "priority" }),
   widget("burndown", "Current sprint", { wide: true }),
+  widget("flow", "New and finished", { wide: true }),
   widget("velocity", "Velocity", { wide: true }),
 ];
 
@@ -121,7 +124,7 @@ export function DashboardPage() {
         </div>
       </PageHead>
       {current.widgets.length === 0 && <Empty>This dashboard is empty.{canEdit && " Choose Edit, then Add widget."}</Empty>}
-      <ul ref={list} className="grid gap-3 text-sm md:grid-cols-2 xl:grid-cols-4">
+      <ul ref={list} className="grid grid-flow-dense gap-3 text-sm md:grid-cols-2 xl:grid-cols-4">
         {current.widgets.map((w, i) => (
           <li key={w.id} className={cn("flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 shadow-xs transition-shadow duration-200 hover:shadow-md", w.wide && "md:col-span-2")}>
             <div className="flex min-h-7 items-center justify-between gap-2">
@@ -210,6 +213,7 @@ function WidgetBody({ widget: w }: { widget: Widget }) {
   const today = useToday();
   const queries = useQuery({ queryKey: ["queries", path], queryFn: () => api.queries(path), enabled: !!w.query_id });
   if (w.kind === "velocity") return <Velocity path={path} />;
+  if (w.kind === "flow") return <Flow path={path} />;
   if (w.kind === "burndown") {
     const active = sprints.find((s) => s.start <= today && s.end >= today);
     return active ? <Burndown path={path} sprint={active} /> : <p className="text-muted-foreground">No sprint is running right now.</p>;
@@ -220,6 +224,14 @@ function WidgetBody({ widget: w }: { widget: Widget }) {
   const definition = runnable(query?.definition ?? NOT_FINISHED, project);
   if (w.kind === "breakdown") return <Bars definition={definition} by={w.by ?? "state"} measure={w.measure} />;
   return w.kind === "count" ? <Total definition={definition} measure={w.measure} queryId={w.query_id} /> : <ItemList definition={definition} queryId={w.query_id} />;
+}
+
+function Flow({ path }: { path: ProjectPath }) {
+  const today = useToday();
+  const zone = timeZone();
+  const weeks = useQuery({ queryKey: ["flow", path, today, zone], queryFn: () => api.flow(path, today, zone) });
+  if (weeks.isError && !weeks.data) return <ErrorText>{weeks.error.message}</ErrorText>;
+  return weeks.data ? <Weeks weeks={weeks.data} plain /> : <LineSkeletons />;
 }
 
 function Total({ definition, measure, queryId }: { definition: Definition; measure: Widget["measure"]; queryId: string | null }) {
@@ -246,22 +258,31 @@ function Bars({ definition, by, measure }: { definition: Definition; by: string;
   const place = (value: unknown) => (by === "priority" ? Number(value) : project.states.findIndex((s) => s.id === value));
   const sorted = by === "state" || by === "priority" ? groups.data.toSorted((a, b) => place(a.value) - place(b.value)) : groups.data.toSorted((a, b) => b[measure] - a[measure]);
   const shown = sorted.length > 8 ? sorted.slice(0, 7) : sorted;
+  // Each bar opens the items that it stands for. "Any of these" can't be narrowed by one more.
+  const link = (value: unknown) => (definition.match === "all" && definition.conditions.length < 20 ? `../${queryLink({ ...definition, conditions: [...definition.conditions, value === null && by === "tags" ? { field: by, test: "empty", values: [] } : { field: by, test: "is", values: [value as string | null] }] })}` : undefined);
   const rest = sorted.slice(shown.length).reduce((sum, g) => ({ items: sum.items + g.items, points: sum.points + g.points }), { items: 0, points: 0 });
-  const rows = [...shown.map((g) => ({ ...labelOf(by, g.value, project, sprints), items: g.items, points: g.points })), ...(sorted.length > shown.length ? [{ label: "Everything else", icon: undefined, ...rest }] : [])];
+  const rows = [...shown.map((g) => ({ ...labelOf(by, g.value, project, sprints), to: link(g.value), items: g.items, points: g.points })), ...(sorted.length > shown.length ? [{ label: "Everything else", icon: undefined, to: undefined, ...rest }] : [])];
   const top = Math.max(...rows.map((r) => r[measure]), 1);
   return (
-    <ul className="grid gap-2">
+    <ul className="grid gap-1">
       {rows.map((r) => (
-        <li key={r.label} title={`${r.label}: ${r.items} items, ${round(r.points)} points`} className="group/bar grid gap-1">
-          <span className="flex items-center gap-1.5"><span className="flex min-w-0 items-center gap-1.5 [&_svg]:shrink-0">{r.icon}<span className="truncate">{r.label}</span></span></span>
-          <span className="flex items-center gap-2">
-            <span aria-hidden="true" className="h-3 rounded-r-[4px] transition-[width,filter] duration-300 group-hover/bar:brightness-110" style={{ width: `${(r[measure] / top) * 82}%`, minWidth: r[measure] ? 3 : 0, background: TEAL }} />
-            <span className="font-medium tabular-nums">{round(r[measure])}</span>
-          </span>
+        <li key={r.label} title={`${r.label}: ${r.items} items, ${round(r.points)} points`}>
+          <BarLink to={r.to}>
+            <span className="flex items-center gap-1.5"><span className="flex min-w-0 items-center gap-1.5 group-hover/bar:text-primary [&_svg]:shrink-0">{r.icon}<span className="truncate">{r.label}</span></span></span>
+            <span className="flex items-center gap-2">
+              <span aria-hidden="true" className="h-3 rounded-r-[4px] transition-[width,filter] duration-300 group-hover/bar:brightness-110" style={{ width: `${(r[measure] / top) * 82}%`, minWidth: r[measure] ? 3 : 0, background: TEAL }} />
+              <span className="font-medium tabular-nums">{round(r[measure])}</span>
+            </span>
+          </BarLink>
         </li>
       ))}
     </ul>
   );
+}
+
+function BarLink({ to, children }: { to: string | undefined; children: ReactNode }) {
+  const look = "group/bar -mx-1.5 grid gap-1 rounded-lg px-1.5 py-0.5";
+  return to ? <Link to={to} className={cn(look, "transition-colors outline-none hover:bg-muted/60 focus-visible:ring-3 focus-visible:ring-ring/50")}>{children}</Link> : <span className={look}>{children}</span>;
 }
 
 function ItemList({ definition, queryId }: { definition: Definition; queryId: string | null }) {

@@ -18,6 +18,7 @@ import { NewOrg } from "./pages/NewOrg";
 import { OrgShell } from "./pages/OrgShell";
 import { People } from "./pages/People";
 import { ProjectShell } from "./pages/ProjectShell";
+import { Overview } from "./pages/Overview";
 import { Projects } from "./pages/Projects";
 import { SignIn, useServerSettings } from "./pages/SignIn";
 import { StopMail } from "./pages/StopMail";
@@ -107,7 +108,8 @@ export function App() {
       <Route path="connect" element={<Suspense><Connect me={me.data} /></Suspense>} />
       <Route path="ai" element={<Suspense><AiApps me={me.data} /></Suspense>} />
       <Route path="o/:org" element={<OrgShell me={me.data} />}>
-        <Route index element={<Projects />} />
+        <Route index element={<Overview />} />
+        <Route path="projects" element={<Projects />} />
         <Route path="members" element={<Members />} />
         <Route path="plan" element={more.plan} />
         <Route path="audit" element={more.audit} />

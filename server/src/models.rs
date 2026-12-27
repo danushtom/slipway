@@ -376,6 +376,8 @@ pub enum WidgetKind {
     List,
     Burndown,
     Velocity,
+    /// Items made and finished, week by week.
+    Flow,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
