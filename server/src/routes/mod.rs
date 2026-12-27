@@ -364,6 +364,7 @@ pub fn router() -> Router<AppState> {
             get(orgs::show).patch(orgs::update).delete(orgs::remove),
         )
         .route("/orgs/{org}/plan", put(orgs::change_plan))
+        .route("/orgs/{org}/build-machines", put(orgs::use_build_machines))
         .route(
             "/orgs/{org}/members/{user}",
             patch(orgs::change_member).delete(orgs::remove_member),

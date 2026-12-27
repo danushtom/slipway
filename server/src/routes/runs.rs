@@ -10,6 +10,7 @@ use crate::{
     AppState,
     auth::{CurrentUser, project_access, project_for},
     error::{ApiError, ApiResult, bad},
+    hosted,
     models::{Kept, Progress, Project, Role, Run, RunJob, StepState, Trigger, User},
     runs::{advance, by_hand, cancel, jobs_of},
     store,
@@ -84,6 +85,8 @@ pub struct JobView {
     /// Whether the person asking may approve it.
     can_approve: bool,
     runner: Option<String>,
+    /// Why it is waiting for a runner, where the reason is known.
+    waits_for: Option<String>,
     steps: Vec<StepView>,
     started_at: Option<String>,
     finished_at: Option<String>,
@@ -183,7 +186,12 @@ async fn detail(
     let mut jobs = Vec::new();
     for job in jobs_of(&state.db, run.id).await? {
         let waits = job.status == Progress::Approval;
+        let waits_for = match job.status {
+            Progress::Queued => hosted::why_waiting(state, &job).await?,
+            _ => None,
+        };
         jobs.push(JobView {
+            waits_for,
             can_approve: waits && may_approve(state, project, &job, user).await?,
             key: job.key,
             needs: job.needs,

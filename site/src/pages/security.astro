@@ -1,0 +1,40 @@
+---
+import Closing from "../components/Closing.astro";
+import Page from "../layouts/Page.astro";
+import { company } from "../settings";
+const parts = [
+  { title: "Who gets in", rows: [
+    ["Passwords", "Stored only as Argon2 hashes. A new password after a reset ends every other way into the account."],
+    ["Single sign-on", "Any OpenID Connect service. Two-factor sign-in comes from that service, as Slipway doesn't have its own."],
+    ["Sessions", "A cookie that scripts on the page can't read, for 14 days at most."],
+    ["Access tokens and AI apps", "Each belongs to one person, can be limited to reading, and can be ended at any time. Only hashes are stored."],
+  ] },
+  { title: "Who sees what", rows: [
+    ["Organisations", "Every request passes one check that looks at the organisation first. Outsiders get the answer \"not found\", so they can't even tell that a project exists."],
+    ["Projects", "People see the projects they were added to, as admin, member or viewer. Owners and admins of the organisation can open all of them."],
+    ["Audit log", "Records changes to people, access and settings, for two years. It can be exported."],
+  ] },
+  { title: "How data is kept", rows: [
+    ["On the way", "HTTPS, with certificates that renew themselves."],
+    ["Pipeline secrets", "Encrypted with XChaCha20-Poly1305 before they reach the database. The key is not in the database."],
+    ["Uploaded files", "Anything that isn't a picture is only ever saved, never opened inside the page, so an uploaded web page can't act as you."],
+    ["Backups", "Daily, with everything in them. On your own server you decide where the copies go. Slipway doesn't encrypt them, so choose a safe place."],
+  ] },
+  { title: "What leaves the server", rows: [
+    ["Nothing by itself", "Slipway sends no usage data to anyone, also from your own server. Emails, webhooks and AI apps only go where you point them."],
+    ["Webhooks", "Signed, so that the receiver can tell they are real."],
+    ["Your own copy", "People can download their data and delete their account. Owners can export and delete the whole organisation."],
+  ] },
+];
+---
+<Page>
+  <header class="wrap page-head"><h1>For the person who has to approve it</h1><p class="lead-text">What Slipway does to protect your work, and what it doesn't do. Without adjectives.</p></header>
+  {parts.map((p) => <section class="wrap" style="padding-bottom: 56px"><h2 style="margin-bottom: 12px">{p.title}</h2><table class="stack"><tbody>{p.rows.map(([name, text]) => <tr><th scope="row">{name}</th><td>{text}</td></tr>)}</tbody></table></section>)}
+  <section class="wrap prose" style="padding-bottom: 64px">
+    <h2>Not there yet</h2>
+    <p>Slipway has no certificate such as ISO 27001 or SOC 2, and no outside company has tested its security so far. If your rules ask for that, tell us, so that we know what to do first.</p>
+    <h2>Found a hole?</h2>
+    <p>Please tell us before you tell others{company.email && <>, at <a href={`mailto:${company.email}?subject=Security`}>{company.email}</a></>}. Say how to repeat it. We won't take legal steps against anyone who looks for faults carefully and leaves other people's data alone.</p>
+  </section>
+  <Closing title="Send us your questionnaire" text="We fill in the security questions that your company asks of new tools." />
+</Page>

@@ -17,6 +17,7 @@ use mongodb::{
 use crate::{
     error::{ApiError, ApiResult},
     git::Git,
+    hosted::BuildTime,
     live::Event,
     models::{
         AccessToken, Activity, AppClient, AppCode, Attachment, Comment, Connection,
@@ -50,6 +51,7 @@ pub const RUNS: &str = "runs";
 pub const JOBS: &str = "jobs";
 pub const LOGS: &str = "logs";
 pub const RUNNERS: &str = "runners";
+pub const BUILD_TIME: &str = "build_time";
 pub const ENVIRONMENTS: &str = "environments";
 pub const SECRETS: &str = "secrets";
 pub const AUDIT: &str = "audit";
@@ -227,6 +229,10 @@ impl Db {
     pub fn logs(&self) -> Collection<Document> {
         self.raw(LOGS)
     }
+    pub fn build_time(&self) -> Collection<BuildTime> {
+        self.db.collection(BUILD_TIME)
+    }
+
     pub fn runners(&self) -> Collection<Runner> {
         self.db.collection(RUNNERS)
     }
@@ -475,6 +481,7 @@ impl Db {
                 plain(doc! { "status": 1, "org_id": 1, "queued_at": 1 }),
                 plain(doc! { "project_id": 1, "environment": 1, "started_at": -1 }),
                 plain(doc! { "token": 1 }),
+                plain(doc! { "payer": 1, "status": 1 }),
             ])
             .await?;
         self.logs()
@@ -486,6 +493,9 @@ impl Db {
             .await?;
         self.runners()
             .create_indexes([unique(doc! { "token": 1 }), plain(doc! { "org_id": 1 })])
+            .await?;
+        self.build_time()
+            .create_index(unique(doc! { "payer": 1, "month": 1 }))
             .await?;
         self.environments()
             .create_index(unique(doc! { "project_id": 1, "name": 1 }))

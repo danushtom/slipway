@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import { Badge } from "./components/ui/badge";
 import { Button } from "./components/ui/button";
 import { Input } from "./components/ui/input";
+import { api } from "./api";
+import type { Org } from "./api";
 import { CopyField } from "./CopyField";
 import { formatAgo } from "./dates";
 import { useGlide } from "./hooks";
@@ -18,6 +20,34 @@ import { ConfirmButton, ErrorText, Field } from "./ui";
 
 /** A runner asks for work at least every 20 seconds. */
 const isOnline = (runner: Runner) => runner.seen_at !== null && Date.now() - Date.parse(runner.seen_at) < 60_000;
+
+/** Whether pipelines may use the machines of whoever runs this server. */
+export function BuildMachines({ org }: { org: Org }) {
+  const client = useQueryClient();
+  const queryKey = ["org", org.slug];
+  const change = useMutation({
+    mutationFn: (enabled: boolean) => api.useBuildMachines(org.slug, enabled),
+    onMutate: (enabled) => changeNow<Org>(client, queryKey, (old) => ({ ...old, build_machines: old.build_machines && { ...old.build_machines, enabled } })),
+    onSuccess: (updated) => client.setQueryData(queryKey, updated),
+    onError: (error, _enabled, undo) => {
+      toast.error(error.message);
+      undo?.();
+    },
+  });
+  if (!org.build_machines) return null;
+  const { enabled, used_minutes } = org.build_machines;
+  const minutes = org.plans.find((p) => p.id === org.plan)?.build_minutes ?? 0;
+  return (
+    <section className="mb-10 border-t pt-6">
+      <h2 className="text-base font-medium">Our build machines</h2>
+      <p className="mb-3 max-w-3xl text-muted-foreground">Pipelines run on our machines, each job sealed off from all others and deleted afterwards. If a runner of your own is connected and suits, it goes first.</p>
+      <label className="flex items-start gap-2">
+        <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={enabled} onChange={(e) => change.mutate(e.target.checked)} />
+        <span>Use them<span className="block text-xs text-muted-foreground">{enabled ? `${used_minutes.toLocaleString()} of ${minutes.toLocaleString()} minutes used this month` : "Your code only goes to runners of your own"}</span></span>
+      </label>
+    </section>
+  );
+}
 
 export function Runners({ org }: { org: string }) {
   const client = useQueryClient();
@@ -48,7 +78,7 @@ export function Runners({ org }: { org: string }) {
   }
   return (
     <section className="border-t pt-6">
-      <h2 className="text-base font-medium">Runners</h2>
+      <h2 className="text-base font-medium">Your own runners</h2>
       <p className="mb-4 max-w-3xl text-muted-foreground">Programs that carry out pipeline jobs, on your own computers. They run what is in your repositories, so give them a machine of their own.</p>
       {query.isPending && <ListSkeletons count={2} />}
       {query.isError && !query.data && <ErrorText>{query.error.message}</ErrorText>}

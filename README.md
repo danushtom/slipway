@@ -10,6 +10,7 @@ work in it too, with the access of whoever connects them.
 - [docs/PIPELINES.md](docs/PIPELINES.md): write pipelines and set up runners
 - [docs/AI.md](docs/AI.md): connect Claude and other AI apps
 - [docs/PLAN.md](docs/PLAN.md): how it is built, and what is open
+- [site/](site/README.md): the public website, and [a guide for marketing](site/MARKETING.md)
 
 ## Run it
 

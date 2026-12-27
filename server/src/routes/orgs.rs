@@ -11,7 +11,7 @@ use crate::{
     auth::{CurrentUser, org_for},
     db::{AUDIT, Db, INVITATIONS, ITEMS, NOTIFICATIONS, ORGS, Op, PROJECTS, RUNNERS},
     error::{ApiError, ApiResult, bad},
-    live,
+    hosted, live,
     models::{Org, OrgMember, OrgRole, Project, User},
     plans::{Limits, Plan, megabytes},
 };
@@ -38,6 +38,8 @@ pub struct OrgView {
     project_count: i64,
     storage_bytes: i64,
     plans: Vec<PlanView>,
+    /// How it stands with the build machines of this server, if there are any.
+    build_machines: Option<hosted::Standing>,
     /// Whether owners can switch plan themselves.
     plan_changes: bool,
 }
@@ -121,6 +123,7 @@ async fn view(state: &AppState, org: &Org, user: &User) -> ApiResult<Json<OrgVie
         members,
         project_count: org.project_count,
         storage_bytes: org.storage_bytes,
+        build_machines: hosted::standing(&state.db, org).await?,
         plans: Plan::ALL
             .map(|id| PlanView {
                 id,
@@ -175,6 +178,7 @@ pub async fn create(
         }],
         project_count: 0,
         storage_bytes: 0,
+        own_machines_only: false,
         created_at: DateTime::now(),
     };
     state
@@ -378,6 +382,40 @@ fn replace_members(org: &Org, old: &[OrgMember]) -> ApiResult<(Document, Documen
         doc! { "_id": org.id, "members": to_bson(old)? },
         doc! { "$set": { "members": to_bson(&org.members)? } },
     ))
+}
+
+#[derive(Deserialize)]
+pub struct BuildMachines {
+    enabled: bool,
+}
+
+/// Whether pipelines may run on the build machines of this server, or only on runners of the
+/// organisation's own.
+pub async fn use_build_machines(
+    State(state): State<AppState>,
+    CurrentUser(user): CurrentUser,
+    Path(slug): Path<String>,
+    Body(input): Body<BuildMachines>,
+) -> ApiResult<Json<OrgView>> {
+    let mut org = org_for(&state.db, &user, &slug, OrgRole::Admin).await?;
+    let what = if input.enabled {
+        "allowed"
+    } else {
+        "not allowed"
+    };
+    let ops = [
+        Op::UpdateOne(
+            ORGS,
+            doc! { "_id": org.id },
+            doc! { "$set": { "own_machines_only": !input.enabled } },
+        ),
+        audit::note(org.id, &user, "org.build_machines", what),
+        live::org_changed(org.id),
+    ];
+    state.db.write_all(&ops).await?;
+    org.own_machines_only = !input.enabled;
+    state.work.notify_waiters();
+    view(&state, &org, &user).await
 }
 
 /// Switches plan. A smaller plan is refused while the organisation is too big for it.

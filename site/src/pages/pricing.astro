@@ -1,0 +1,52 @@
+---
+import Closing from "../components/Closing.astro";
+import Faq from "../components/Faq.astro";
+import Page from "../layouts/Page.astro";
+import { brand, day, elsewhere, freePeople, plans, signUp } from "../settings";
+const team = plans.find((p) => p.popular)!.price!;
+const ten = team * (10 - freePeople);
+const parts = ["Boards, backlogs and sprints", "Own workflows and fields", "Git and pull requests", "Pipelines, also on runners of your own", "Wiki, test cases and packages", "Queries and dashboards", "AI apps over MCP", "Single sign-on", "Audit log and webhooks", "Import, export and API"];
+const faq = [
+  { q: "Why are the first five free?", a: "So that nobody has to ask for money to try it with a real team. It also means that a team of six pays for one person, not for six." },
+  { q: "What happens when we outgrow a plan?", a: "Nothing is deleted or locked. You can't add another person or project until you change the plan or make room." },
+  { q: "Do people who only look count too?", a: "Yes. Everyone who can sign in to your organisation counts as one person, whatever they may do there." },
+  { q: "Are build minutes included?", a: "Yes, on every plan, for the whole organisation. Only the time a job really runs is counted. A computer that you connect yourself has no limit, and it goes first." },
+  { q: "What if we run it on our own server?", a: "Then you need no place on ours, and we agree on the terms with you. Write to us and say how many people you are." },
+  { q: "Can we leave again?", a: "Yes. Every project can be exported as a ZIP file, and repositories with an ordinary git clone. Owners can delete the organisation with everything in it." },
+];
+---
+<Page>
+  <header class="wrap page-head"><h1>Five people free. Then ${team} each</h1><p class="lead-text">On every plan, the first {freePeople} people cost nothing. And every feature is in every plan, single sign-on and test cases too.</p></header>
+  <section class="wrap">
+    <div class="plans">
+      {plans.map((p) => (
+        <div class:list={["plan", p.popular && "popular"]}>
+          <h2>{p.name}</h2>
+          <p>{p.about}</p>
+          {p.price !== null
+            ? <p class="price">{p.price === 0 ? "Free" : `$${p.price}`}<small>{p.price === 0 ? "No card needed" : `a month for each person after the first ${freePeople}, without tax`}</small></p>
+            : <p class="price">On request<small>Tell us how many you are</small></p>}
+          <ul>{p.limits.map((l) => <li>{l}</li>)}</ul>
+          <a class:list={["button", p.popular ? "light" : "quiet"]} href={p.price === 0 ? signUp : p.price === null ? "/contact" : signUp} data-event="Start" data-where={`pricing-${p.name}`}>{p.price === null ? "Ask us" : "Start free"}</a>
+        </div>
+      ))}
+    </div>
+  </section>
+  <section class="band wrap">
+    <div class="section-head"><h2>What ten people pay a month</h2></div>
+    <table class="rivals">
+      <thead><tr><td></td><th scope="col">A month</th><th scope="col">How it adds up</th></tr></thead>
+      <tbody>
+        <tr class="us"><th scope="row">{brand.name}, Team</th><td>${ten}</td><td>First {freePeople} free, then ${team} each</td></tr>
+        {elsewhere.rows.map((r) => <tr><th scope="row"><a href={r.url} rel="nofollow">{r.name}</a></th><td>${r.price.toLocaleString("en-US", { minimumFractionDigits: r.price % 1 ? 2 : 0 })}</td><td>{r.how}</td></tr>)}
+      </tbody>
+    </table>
+    <p class="note" style="margin-top: 16px">From their price pages on {day(elsewhere.checked)}, in US dollars, without tax. Prices change and plans differ, so look at what you need. The names are trademarks of their owners, who have no connection with us.</p>
+  </section>
+  <section class="band wrap pair" style="align-items: start">
+    <div class="text"><h2>In all of them</h2><p class="lead-text">We don't keep the useful parts back for the largest plan.</p></div>
+    <div class="prose" style="max-width: none"><ul style="columns: 2 260px; margin: 0">{parts.map((p) => <li>{p}</li>)}</ul></div>
+  </section>
+  <Faq items={faq} title="About plans" />
+  <Closing />
+</Page>

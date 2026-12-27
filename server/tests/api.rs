@@ -25,6 +25,8 @@ use tower::{Layer, ServiceExt};
 
 #[path = "api/ai.rs"]
 mod ai;
+#[path = "api/machines.rs"]
+mod machines;
 #[path = "api/own.rs"]
 mod own;
 
@@ -3014,6 +3016,10 @@ struct Work {
 impl Work {
     /// Clones a repository of acme/WEB that `who` can write to.
     async fn new(guest: &Client, who: &Client, repo: &str) -> Self {
+        Self::in_org(guest, who, "acme", repo).await
+    }
+
+    async fn in_org(guest: &Client, who: &Client, org: &str, repo: &str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(axum::serve(listener, guest.app.clone()).into_future());
@@ -3022,7 +3028,7 @@ impl Work {
         let token = token["token"].as_str().unwrap();
         let folder = std::env::temp_dir().join(format!("slipway-test-work-{}", ObjectId::new()));
         std::fs::create_dir_all(&folder).unwrap();
-        let remote = format!("http://x:{token}@{address}/git/acme/WEB/{repo}");
+        let remote = format!("http://x:{token}@{address}/git/{org}/WEB/{repo}");
         let work = Self { folder, remote };
         work.git(&["clone", "-q", &work.remote, "."]).await;
         work

@@ -178,7 +178,7 @@ async fn do_job(
         say(format!("Unpacking {}", input.name)).await;
         let file = folder.0.join("input.tar.gz");
         server.get_artifact(&job.id, &input.id, &file).await?;
-        unpack(file, work.clone()).await?;
+        unpack(file, work.clone(), config.disk).await?;
     }
     if !config.on_host {
         say(format!("Using the image {}", job.image)).await;
@@ -226,6 +226,10 @@ async fn steps(
                 machine.kill(&mut child).await;
                 return Err("canceled".into());
             }
+            () = machine.outgrown() => {
+                machine.kill(&mut child).await;
+                return Err("The files of this job take more room than it may use.".into());
+            }
         };
         for reader in readers {
             // Something left running in the background can hold on to the output for ever.
@@ -233,6 +237,9 @@ async fn steps(
         }
         let word = if status.success() { "passed" } else { "failed" };
         let _ = news.send(News::Status(number, word)).await;
+        if !status.success() && machine.has_ended().await {
+            return Err("The job used up its memory, or started too many programs.".into());
+        }
         if !status.success() {
             let code = status
                 .code()

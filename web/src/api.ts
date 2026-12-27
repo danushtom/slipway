@@ -94,7 +94,9 @@ export interface Org extends OrgSummary {
   project_count: number;
   storage_bytes: number;
   /** What every plan allows; null means no limit. */
-  plans: { id: PlanId; people: number | null; projects: number | null; storage: number | null }[];
+  plans: { id: PlanId; people: number | null; projects: number | null; storage: number | null; build_minutes: number; builds_at_once: number }[];
+  /** The server's own build machines, or null if it has none. */
+  build_machines: { enabled: boolean; used_minutes: number } | null;
   plan_changes: boolean;
 }
 
@@ -422,6 +424,7 @@ export const api = {
   renameOrg: (slug: string, name: string) => request<Org>("PATCH", orgAt(slug), { name }),
   deleteOrg: (slug: string) => request<void>("DELETE", orgAt(slug)),
   changePlan: (slug: string, plan: PlanId) => request<Org>("PUT", `${orgAt(slug)}/plan`, { plan }),
+  useBuildMachines: (slug: string, enabled: boolean) => request<Org>("PUT", `${orgAt(slug)}/build-machines`, { enabled }),
   changeOrgMember: (slug: string, id: string, change: { role?: OrgRole; position?: string }) => request<Org>("PATCH", `${orgAt(slug)}/members/${id}`, change),
   removeOrgMember: (slug: string, id: string) => request<void>("DELETE", `${orgAt(slug)}/members/${id}`),
   invitations: (slug: string) => request<Invitation[]>("GET", `${orgAt(slug)}/invitations`),

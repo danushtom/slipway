@@ -9,16 +9,27 @@ use std::{
 };
 
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
-use tokio::process::{Child, Command};
+use tokio::{
+    io::AsyncReadExt,
+    process::{Child, Command},
+};
 
-use crate::{Config, Failure};
+use crate::{Config, Failure, sandbox};
 
 /// The folder inside a container that holds the repository.
 const INSIDE: &str = "/workspace";
+/// As the server has it.
+const LARGEST_ARTIFACT: u64 = 1024 * 1024 * 1024;
 
 pub enum Machine {
-    Container { name: String },
-    Host { shell: String },
+    Container {
+        name: String,
+        /// Set in a sandbox: how many bytes its files may take.
+        limit: Option<u64>,
+    },
+    Host {
+        shell: String,
+    },
 }
 
 /// Runs a command to its end. If it fails, what it wrote becomes the reason.
@@ -81,7 +92,13 @@ impl Machine {
             });
         }
         let name = format!("slipway-job-{job}");
-        let machine = Self::Container { name: name.clone() };
+        let machine = Self::Container {
+            name: name.clone(),
+            limit: config.sandbox.then_some(config.disk),
+        };
+        if let Some(images) = &config.images {
+            images.ready(image).await?;
+        }
         let mut create = Command::new("docker");
         create.args(["create", "--quiet", "--init", "--name", &name]);
         create.args(["--workdir", INSIDE, "--network", &config.network]);
@@ -94,6 +111,9 @@ impl Machine {
             "2048",
         ]);
         create.args(["--security-opt", "no-new-privileges"]);
+        if config.sandbox {
+            create.args(sandbox::walls(config));
+        }
         // Only keeps the container there; the steps are run inside it one by one.
         create.args([
             "--entrypoint",
@@ -122,7 +142,7 @@ impl Machine {
         variables: &BTreeMap<String, String>,
     ) -> Result<Child, Failure> {
         let mut command = match self {
-            Self::Container { name } => {
+            Self::Container { name, .. } => {
                 let mut command = Command::new("docker");
                 command.args(["exec", "--user", "0"]);
                 // Only the names go on the command line. Docker takes the values from the
@@ -193,7 +213,11 @@ impl Machine {
     ) -> Result<bool, Failure> {
         let path = path.trim_end_matches('/').to_owned();
         let from = match self {
-            Self::Container { name } => {
+            Self::Container {
+                name,
+                limit: Some(_),
+            } => return pack_inside(name, &path, to).await,
+            Self::Container { name, .. } => {
                 let copy = aside.join(&path);
                 if let Some(parent) = copy.parent() {
                     tokio::fs::create_dir_all(parent).await?;
@@ -218,10 +242,63 @@ impl Machine {
         Ok(true)
     }
 
+    /// Returns once its files take more room than they may, which for most machines is never.
+    pub async fn outgrown(&self) {
+        match self {
+            Self::Container {
+                name,
+                limit: Some(limit),
+            } => sandbox::outgrown(name, *limit).await,
+            _ => std::future::pending().await,
+        }
+    }
+
+    /// Whether the machine is no longer there for further steps.
+    pub async fn has_ended(&self) -> bool {
+        match self {
+            Self::Container {
+                name,
+                limit: Some(_),
+            } => sandbox::has_ended(name).await,
+            _ => false,
+        }
+    }
+
     pub async fn end(&self) {
-        if let Self::Container { name } = self {
+        if let Self::Container { name, .. } = self {
             let _ = done(Command::new("docker").args(["rm", "--force", "--volumes", name])).await;
         }
+    }
+}
+
+/// Packs inside the sandbox, as its files can't be seen from outside. What comes out was made by
+/// the job and is only passed on.
+async fn pack_inside(name: &str, path: &str, to: &Path) -> Result<bool, Failure> {
+    const NOT_THERE: i32 = 44;
+    if path.starts_with('-') {
+        return Err("the name of an artifact can't begin with a dash".into());
+    }
+    let script = format!("[ -e \"$1\" ] || exit {NOT_THERE}; tar -czf - \"$1\"");
+    let mut child = Command::new("docker")
+        .args(["exec", "--user", "0", "--workdir", INSIDE, name])
+        .args(["sh", "-c", &script, "sh", path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let output = child.stdout.take().ok_or("the sandbox has no output")?;
+    let mut file = tokio::fs::File::create(to).await?;
+    let written = tokio::io::copy(&mut output.take(LARGEST_ARTIFACT + 1), &mut file).await?;
+    if written > LARGEST_ARTIFACT {
+        return Err(format!("{path} is larger than 1 GB").into());
+    }
+    tokio::io::AsyncWriteExt::flush(&mut file).await?;
+    let status = child.wait().await?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(NOT_THERE) => Ok(false),
+        _ => Err(format!("could not pack {path}; the image needs to have tar").into()),
     }
 }
 
@@ -237,8 +314,12 @@ fn pack(from: &Path, name: &str, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Unpacks an artifact. Entries that would land outside the folder are left out.
-pub async fn unpack(from: PathBuf, folder: PathBuf) -> Result<(), Failure> {
-    let work = move || tar::Archive::new(GzDecoder::new(File::open(from)?)).unpack(folder);
+/// Unpacks an artifact. Entries that would land outside the folder are left out, and one that
+/// grows beyond `limit` bytes fails: a few kilobytes can be packed to fill any disk.
+pub async fn unpack(from: PathBuf, folder: PathBuf, limit: u64) -> Result<(), Failure> {
+    let work = move || {
+        let content = std::io::Read::take(GzDecoder::new(File::open(from)?), limit);
+        tar::Archive::new(content).unpack(folder)
+    };
     Ok(tokio::task::spawn_blocking(work).await??)
 }

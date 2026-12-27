@@ -1,0 +1,49 @@
+---
+import Closing from "../components/Closing.astro";
+import Faq from "../components/Faq.astro";
+import Page from "../layouts/Page.astro";
+import { signUp } from "../settings";
+const faq = [
+  { q: "Is it the same Slipway in both places?", a: "Yes. It is the same program with the same features. Only who looks after the server differs." },
+  { q: "Can we change our mind later?", a: "You can take everything out at any time: each project as a ZIP file with tables and Markdown pages, and repositories with an ordinary git clone. Items, pages, tests and repositories can be brought into another Slipway." },
+  { q: "Where is our data when you host it?", a: "On servers that we rent and look after. The privacy policy names the company and the country, and everyone else who gets to see data." },
+  { q: "Why do pipelines need a machine of ours?", a: "Pipelines run your own code, so for now they run on a computer that you connect, in both cases. That can be a small server or a spare machine in the office. Boards, code, reviews, docs and tests need nothing of the kind." },
+  { q: "What do we have to do if we run it ourselves?", a: "Install updates, copy the backups to another place, and try once whether you can restore one. The instructions explain each of these." },
+];
+---
+<Page>
+  <header class="wrap page-head"><h1>We host it. Or you do</h1><p class="lead-text">Most teams should sign up and start. If your rules, your customers or your habits ask for a server of your own, Slipway runs there as well.</p></header>
+  <section class="wrap">
+    <div class="plans two">
+      <div class="plan popular">
+        <h2>On our servers</h2>
+        <p>Nothing to install, and nobody has to look after it.</p>
+        <ul><li>Ready as soon as you have signed up</li><li>We install the updates</li><li>We make the backups, every day</li><li>Sealed off from every other organisation</li></ul>
+        <a class="button light" href={signUp} data-event="Start" data-where="hosting">Start free</a>
+      </div>
+      <div class="plan">
+        <h2>On your own server</h2>
+        <p>For data that has to stay in your building, your country or your network.</p>
+        <ul><li>One Linux server with Docker is enough</li><li>HTTPS and daily backups are part of the setup</li><li>The database can't be reached from outside</li><li>You decide when to update</li></ul>
+        <a class="button quiet" href="/contact" data-event="Demo" data-where="hosting">Talk to us about it</a>
+      </div>
+    </div>
+  </section>
+  <section class="band wrap pair">
+    <div class="text"><h2>What your own server takes</h2><p class="lead-text">Three commands to install it. Slipway is written in Rust and is one small program. Most of the memory goes to the database.</p></div>
+    <pre class="term"><code>git clone &lt;address&gt; slipway &amp;&amp; cd slipway
+cp .env.example .env          <i># your domain goes here</i>
+docker compose up -d --build  <i># then open it</i></code></pre>
+  </section>
+  <section class="wrap" style="padding-bottom: clamp(48px, 6vw, 80px)">
+    <table><tbody>
+      <tr><th scope="row">Server</th><td>Linux with Docker, 2 GB of memory or more</td></tr>
+      <tr><th scope="row">Domain</th><td>A name that points at the server, with ports 80 and 443 open</td></tr>
+      <tr><th scope="row">Email</th><td>Any SMTP service. Optional, for invitations, new passwords and news</td></tr>
+      <tr><th scope="row">Sign-in</th><td>Passwords, or any OpenID Connect service, such as Google, Microsoft Entra ID or Keycloak</td></tr>
+      <tr><th scope="row">Size</th><td>One Slipway runs on one server. For more people, give that server more memory and processors</td></tr>
+    </tbody></table>
+  </section>
+  <Faq items={faq} title="Ours or yours" />
+  <Closing />
+</Page>

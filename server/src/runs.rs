@@ -244,6 +244,7 @@ async fn begin(
                 approved_by: None,
                 runner_id: None,
                 runner: None,
+                payer: None,
                 token: None,
                 log_bytes: 0,
                 queued_at: None,

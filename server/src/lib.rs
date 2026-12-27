@@ -6,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod git;
 pub mod hooks;
+pub mod hosted;
 pub mod leaving;
 pub mod ledger;
 pub mod legal;

@@ -395,7 +395,7 @@ pub async fn add_runner(
     let token = format!("{RUNNER_PREFIX}{}", new_token());
     let runner = Runner {
         id: ObjectId::new(),
-        org_id: org.id,
+        org_id: Some(org.id),
         name: text(&input.name, "Name", 1, 60)?,
         token: digest(&token),
         labels: vec![],

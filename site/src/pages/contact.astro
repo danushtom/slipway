@@ -1,0 +1,16 @@
+---
+import LeadForm from "../components/LeadForm.astro";
+import Page from "../layouts/Page.astro";
+import { company } from "../settings";
+---
+<Page>
+  <section class="wrap page-head pair" style="align-items: start; padding-bottom: 96px">
+    <div class="text">
+      <h1>See it with work like yours</h1>
+      <p class="lead-text">Tell us how you plan and ship today. We set up a project that looks like it, and walk you through it.</p>
+      <div class="prose"><ul><li>Half an hour by video, with your questions first</li><li>What moving over from your current tool would take</li><li>Bring the person who would run the server</li></ul></div>
+      {company.email && <p class="note">Or write to <a href={`mailto:${company.email}`}>{company.email}</a>.</p>}
+    </div>
+    <LeadForm form="contact" button="Ask for a demo" />
+  </section>
+</Page>

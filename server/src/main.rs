@@ -2,10 +2,11 @@ use std::net::SocketAddr;
 
 use slipway::{
     AppState, app,
+    auth::{digest, new_token},
     config::Config,
     db::Db,
     leaving, legal,
-    models::{Purpose, User},
+    models::{Purpose, Runner, User},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing_subscriber::EnvFilter;
@@ -71,6 +72,74 @@ async fn reset_password(state: &AppState) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// The machines that do the pipelines of organisations without a runner of their own:
+///   slipway build-machines
+///   slipway add-build-machine berlin-1
+///   slipway remove-build-machine berlin-1
+/// Only here, because whoever has such a token gets to see code and secrets of every customer.
+async fn build_machines(state: &AppState, what: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let runners = state.db.runners();
+    if what == "build-machines" {
+        let shared = mongodb::bson::doc! { "org_id": null };
+        let mut all = runners.find(shared).sort(mongodb::bson::doc! { "name": 1 });
+        all = all.limit(1000);
+        let mut all = all.await?;
+        let mut any = false;
+        while all.advance().await? {
+            let runner = all.deserialize_current()?;
+            let seen = runner
+                .seen_at
+                .and_then(|at| at.try_to_rfc3339_string().ok());
+            println!(
+                "{}: {}, labels: {}",
+                runner.name,
+                seen.map_or("never connected".into(), |at| format!("last seen {at}")),
+                runner.labels.join(", ")
+            );
+            any = true;
+        }
+        if !any {
+            println!("There are none. Add one with: slipway add-build-machine some-name");
+        }
+        return Ok(());
+    }
+    let name = std::env::args()
+        .nth(2)
+        .ok_or("Add a name for the machine.")?;
+    let named = mongodb::bson::doc! { "org_id": null, "name": &name };
+    if what == "remove-build-machine" {
+        return match runners.delete_many(named).await?.deleted_count {
+            0 => Err("There is no such machine.".into()),
+            _ => {
+                println!("Removed. A job it is doing now fails within two minutes.");
+                Ok(())
+            }
+        };
+    }
+    if name.is_empty() || name.len() > 60 {
+        return Err("The name can have up to 60 characters.".into());
+    }
+    if runners.find_one(named).await?.is_some() {
+        return Err("There is a machine with this name.".into());
+    }
+    let token = format!("{}{}", slipway::routes::runner::RUNNER_PREFIX, new_token());
+    runners
+        .insert_one(Runner {
+            id: mongodb::bson::oid::ObjectId::new(),
+            org_id: None,
+            name,
+            token: digest(&token),
+            labels: vec![],
+            version: String::new(),
+            created_at: mongodb::bson::DateTime::now(),
+            seen_at: None,
+        })
+        .await?;
+    println!("SLIPWAY_RUNNER_TOKEN={token}");
+    eprintln!("Copy it to the machine now: it is not shown again. See docs/DEPLOY.md.");
+    Ok(())
+}
+
 /// Asks a server that is already running whether it is well. For container health checks,
 /// so that the image needs no other tool for it.
 async fn check(addr: &str) -> Result<(), Box<dyn std::error::Error>> {
@@ -131,6 +200,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("reset-password") => return reset_password(&state).await,
         Some(what @ ("delete-account" | "delete-organisation")) => {
             return delete(&state, what).await;
+        }
+        Some(what @ ("build-machines" | "add-build-machine" | "remove-build-machine")) => {
+            return build_machines(&state, what).await;
         }
         _ => {}
     }

@@ -1,0 +1,40 @@
+---
+import { Image } from "astro:assets";
+import Page from "../layouts/Page.astro";
+import { brand, company } from "../settings";
+import board from "../assets/shots/board.webp";
+import run from "../assets/shots/run.webp";
+import sprints from "../assets/shots/sprints.webp";
+import pullfiles from "../assets/shots/pullfiles.webp";
+const texts = [
+  ["In one line", "Slipway puts boards, Git, pipelines, docs and tests in one tool, hosted for you or on your own server."],
+  ["In 50 words", "Slipway is a tool for software teams that takes work from plan to launch: boards and sprints, Git repositories with pull requests, pipelines on its machines or yours, a wiki, test cases and package feeds. It is hosted for you, or runs on a server of yours, and Claude and other AI apps can work in it."],
+  ["In 100 words", "Slipway is a tool for software teams that want to plan, build and deliver in one place. It is hosted for them, or runs on a server of their own. A story on the board keeps its commits, its review, its pipeline runs and its tests, so anyone can see later why something was built. Teams follow their own workflow, with their own states and fields. Pipelines run on build machines that come with it, or on computers of the team. AI apps such as Claude connect through the open MCP standard and get the access of the person who connected them. Work comes over from Jira and Azure DevOps with a CSV file."],
+];
+const colours = [["Deep water", "#0B3B38"], ["Teal", "#0F766E"], ["Foam", "#EFF6F4"], ["Ink", "#0E1F1D"]];
+const shots = [["Board", board], ["Pull request", pullfiles], ["Pipeline", run], ["Sprint", sprints]] as const;
+---
+<Page>
+  <header class="wrap page-head"><h1>Press and brand</h1><p class="lead-text">Use these in articles, talks and app directories, without asking.</p></header>
+  <section class="wrap" style="padding-bottom: 72px">
+    <h2 style="margin-bottom: 24px">Short texts</h2>
+    <table class="stack"><tbody>{texts.map(([n, t]) => <tr><th scope="row">{n}</th><td>{t}</td></tr>)}</tbody></table>
+  </section>
+  <section class="wrap" style="padding-bottom: 72px">
+    <h2 style="margin-bottom: 24px">Logo and colours</h2>
+    <div class="facts">
+      <div><img src="/press/slipway-mark.svg" width="120" height="120" alt="Slipway logo: a half circle as a hull on a slope, on a teal square" /><p style="margin-top: 14px"><a href="/press/slipway-mark.svg" download>Download as SVG</a></p></div>
+      <div class="prose"><p>Leave a quarter of its width free around the logo. Don't tilt it, recolour it or put it on a busy picture. The name is written Slipway, with one capital letter. The company that makes it is Dracara.</p></div>
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px">{colours.map(([n, c]) => <div><div style={`height: 56px; border-radius: 10px; border: 1px solid var(--line); background: ${c}`}></div><p class="note">{n}<br />{c}</p></div>)}</div>
+    </div>
+  </section>
+  <section class="wrap" style="padding-bottom: 72px">
+    <h2 style="margin-bottom: 8px">Screenshots</h2><p class="note" style="margin-bottom: 24px">All people and projects in them are made up. The faces are drawn.</p>
+    <div class="facts two-wide">{shots.map(([n, s]) => <a href={s.src} download={`slipway-${n.toLowerCase().replace(" ", "-")}.webp`}><span class="shot" style="display: block"><Image src={s} alt={`Slipway: ${n}`} width={960} /></span><span class="note">{n}, {s.width} by {s.height} pixels</span></a>)}</div>
+  </section>
+  <section class="wrap prose" style="padding-bottom: 96px">
+    <h2>Questions from the press</h2>
+    <p>Write to <a href={`mailto:${company.email}?subject=Press`}>{company.email}</a>.</p>
+    <p>{brand.name} was first published in December 2026.</p>
+  </section>
+</Page>

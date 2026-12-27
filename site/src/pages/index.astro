@@ -1,0 +1,171 @@
+---
+import { getCollection } from "astro:content";
+import { Image } from "astro:assets";
+import Closing from "../components/Closing.astro";
+import Faq from "../components/Faq.astro";
+import Shot from "../components/Shot.astro";
+import Page from "../layouts/Page.astro";
+import { brand, freePeople, logos, plans, quotes, signUp } from "../settings";
+import { inOrder } from "../pages";
+import board from "../assets/shots/board.webp";
+import pullfiles from "../assets/shots/pullfiles.webp";
+import run from "../assets/shots/run.webp";
+import testrun from "../assets/shots/testrun.webp";
+import item from "../assets/shots/item.webp";
+import sprints from "../assets/shots/sprints.webp";
+import runs from "../assets/shots/runs.webp";
+import maya from "../assets/faces/maya.png";
+import jonas from "../assets/faces/jonas.png";
+import ingrid from "../assets/faces/ingrid.png";
+import kenji from "../assets/faces/kenji.png";
+
+const steps = [
+  { name: "Plan", title: "Agree on what comes next", points: ["Epics, features, stories, tasks and bugs, with your own states and fields", "Sprints that count everyone's working days and days off", "Changes by others appear on your screen as they happen"], shot: item, clip: "item", alt: "A colleague is called into the discussion of a bug by name", href: "/features/boards" },
+  { name: "Code", title: "Review the change next to its reason", points: ["Git repositories with branch rules", "Pull requests with comments on single lines", "Merging can finish the work item it belongs to"], shot: pullfiles, clip: "review", alt: "A comment is written on one line of a changed file", href: "/features/code" },
+  { name: "Build", title: "Let every push prove itself", points: ["Pipelines in one YAML file beside the code", "Runners on your own computers, with no open port", "Logs you can read while a job runs"], shot: runs, clip: "pipeline", alt: "The jobs of a run are opened one by one, down to the log of a step", href: "/features/pipelines" },
+  { name: "Test", title: "Write down what a person has to try", points: ["Test cases, step by step", "Test runs for a release, with notes on each result", "A failed test can become a bug"], shot: testrun, clip: "test", alt: "One test passes. Another fails, gets a note and becomes a bug", href: "/features/docs-and-tests" },
+  { name: "Launch", title: "Ship when the right person says yes", points: ["Environments that wait for an approval", "Secrets stay encrypted until the job that needs them", "Every delivery on record, with who and when"], shot: run, alt: "Pipeline whose last job published the site to production", href: "/features/pipelines" },
+];
+const story = [
+  { when: "Monday", who: maya, text: "Maya writes the story and puts it in the sprint", more: "HARB-7, 3 points, with a picture of the harbour plan" },
+  { when: "Tuesday", who: jonas, text: "Jonas pushes a branch that names it", more: "HARB-7 now shows the commits" },
+  { when: "Wednesday", who: ingrid, text: "Ingrid reviews the pull request and asks about one line", more: "The answer and the fix stay with the code" },
+  { when: "Wednesday", who: kenji, text: "The pipeline passes, and Kenji approves the delivery", more: "The runner publishes to production" },
+  { when: "Thursday", who: maya, text: "HARB-7 is done, and moved there by the merge", more: "Six months later, anyone can still see why" },
+];
+const faq = [
+  { q: "Can we bring our work over from Jira or Azure DevOps?", a: "Yes, with the CSV file that both can export. Slipway recognises the columns, shows what would happen, and only then creates the items. Comments come along from Jira, but not from Azure DevOps. Attachments don't." },
+  { q: "Do we have to host our code in Slipway?", a: "No. You can use the boards, docs and tests alone. Pull requests, pipelines and the links between commits and work items need the repository to be in Slipway. A connection to GitHub is planned, but not there yet." },
+  { q: "Do we need a server of our own?", a: "No. We host Slipway for you, with updates and daily backups. If you would rather keep it in your own house, the same Slipway runs on a Linux server with Docker." },
+  { q: "Where do pipelines run?", a: "On our build machines, with minutes in every plan and each job sealed off from all others. Or on a computer that you connect, such as a small server or a spare machine in the office. That one goes first, and its time isn't counted." },
+  { q: "Which AI apps can connect?", a: "Any app that speaks MCP, such as Claude, Claude Code, Cursor and VS Code. An app gets the access of the person who connects it, and can be limited to reading." },
+  { q: "How do we get our data out again?", a: "One button puts a whole project into a ZIP file with tables and Markdown pages. Repositories come out with an ordinary git clone." },
+];
+const features = inOrder(await getCollection("features"));
+const data = [
+  { "@type": "SoftwareApplication", name: brand.name, applicationCategory: "DeveloperApplication", operatingSystem: "Web browser", description: brand.description, url: Astro.site!.href, offers: plans.filter((p) => p.price !== null).map((p) => ({ "@type": "Offer", name: p.name, price: p.price, priceCurrency: "USD" })) },
+  { "@type": "FAQPage", mainEntity: faq.map((f) => ({ "@type": "Question", name: f.q, acceptedAnswer: { "@type": "Answer", text: f.a } })) },
+];
+---
+<Page data={data}>
+  <section class="open">
+    <div class="wrap words">
+      <h1>From plan to launch, in one place</h1>
+      <p class="lead-text">Boards, Git, pipelines, docs and tests that know about each other. Sign up and start, there is nothing to install.</p>
+      <div class="buttons"><a class="button" href={signUp} data-event="Start" data-where="hero">Start free</a><a class="button quiet" href="/contact" data-event="Demo" data-where="hero">Ask for a demo</a></div>
+    </div>
+    <div class="stage"><div class="wrap"><Shot src={board} alt="A card is dragged to In progress and another to Done, then a bug is moved to Testing" clip="board" first sizes="(max-width: 620px) 680px, (max-width: 1240px) 94vw, 1180px" /></div></div>
+  </section>
+
+  <section class="ramp" data-ramp>
+    <div class="wrap">
+      <div class="head"><h2>Every piece of work goes down the same slipway</h2><p class="lead-text">No sync between five tools, and nobody asking in chat which build has the fix.</p></div>
+      <div class="track" style="--at: 0">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="24.2" x2="100" y2="79" stroke="#b5d5d0" stroke-opacity=".45" stroke-width="2" vector-effect="non-scaling-stroke" /></svg>
+        <svg class="hull" viewBox="0 0 60 26" aria-hidden="true"><path d="M2 6h56l-9 18H9z" fill="#fff" /></svg>
+        <div role="tablist" aria-label="The way of a work item">
+          {steps.map((s, i) => <button role="tab" id={`tab-${i}`} aria-controls={`panel-${i}`} aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1} style={`--n: ${i}`}>{s.name}</button>)}
+        </div>
+      </div>
+      {steps.map((s, i) => (
+        <div class="panel" role="tabpanel" id={`panel-${i}`} aria-labelledby={`tab-${i}`} hidden={i !== 0}>
+          <div><h3>{s.title}</h3><ul>{s.points.map((p) => <li>{p}</li>)}</ul><a href={s.href}>More about this step</a></div>
+          <Shot src={s.shot} alt={s.alt} clip={s.clip} />
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section class="band wrap pair">
+    <div class="text">
+      <h2>Ask one work item what happened, and it answers</h2>
+      <p class="lead-text">A story keeps its commits, its review, its pipeline runs and its tests. Whoever fixes the next bug starts with the reason, not with a search.</p>
+      <p class="note">An example from our sample project, a berth booking site.</p>
+    </div>
+    <ol class="story">{story.map((s) => <li><time>{s.when}</time><Image src={s.who} alt="" width={56} height={56} /><div><p><b>{s.text}</b></p><p>{s.more}</p></div></li>)}</ol>
+  </section>
+
+  <section class="band wrap pair turn">
+    <div class="text">
+      <h2>Let Claude do the paperwork</h2>
+      <p class="lead-text">Connect Claude, Cursor or another AI app and talk to your project. It sees what you can see and changes only what you may change. If you like, it only reads.</p>
+      <p><a href="/features/ai">What AI apps can do in Slipway</a></p>
+    </div>
+    <div>
+      <div class="talk">
+        <p class="me">What could stop this week's release?</p>
+        <p class="did">Looked through the bugs with <code>find_items</code></p>
+        <p>One bug: HARB-8, a double booking when two skippers confirm at once. It is urgent, Jonas has it, and it is due on Sunday.</p>
+        <p class="me">Write a test case for it, so we don't miss it again.</p>
+        <p class="did">Asked first, then saved it with <code>save_tests</code></p>
+        <p>Done: "A berth can't be booked twice", with two steps.</p>
+      </div>
+      <p class="note" style="margin-top:12px">Example conversation. The names of the tools are real.</p>
+    </div>
+  </section>
+
+  <section class="band wrap pair">
+    <div class="text">
+      <h2>We host it. You can, too</h2>
+      <p class="lead-text">On our servers you sign up and start, and we take care of updates and backups. If your data has to stay in your own house, the same Slipway runs on a Linux server of yours.</p>
+      <p><a href="/hosting">Which one suits you</a></p>
+    </div>
+    <div class="scroll"><table><thead><tr><td></td><th scope="col">On our servers</th><th scope="col">On yours</th></tr></thead><tbody>
+      <tr><th scope="row">To start</th><td>Sign up</td><td>Three commands, with Docker</td></tr>
+      <tr><th scope="row">Updates</th><td>We do them</td><td>When you decide</td></tr>
+      <tr><th scope="row">Backups</th><td>Every day, by us</td><td>Every day, made for you to copy away</td></tr>
+      <tr><th scope="row">Features</th><td>All of them</td><td>All of them</td></tr>
+    </tbody></table></div>
+  </section>
+
+  <section class="band wrap">
+    <div class="section-head"><h2>See each part up close</h2></div>
+    <div class="ways">{features.map((f) => <a href={`/features/${f.id}`}><h3>{f.data.name}</h3><p>{f.data.description}</p></a>)}</div>
+  </section>
+
+  <section class="band wrap pair turn">
+    <div class="text">
+      <h2>Know on day three, not on day ten</h2>
+      <p class="lead-text">The burndown adds up every change to the sprint, so it is right even when somebody edits it halfway. Capacity counts working days and days off.</p>
+      <p><a href="/features/insights">Sprints, queries and dashboards</a></p>
+    </div>
+    <Shot src={sprints} alt="Sprint with a burndown chart: 22 points left, slightly ahead of the ideal pace" />
+  </section>
+
+  {(logos.length > 0 || quotes.length > 0) && (
+    <section class="band wrap">
+      <div class="section-head"><h2>Who works with it</h2></div>
+      {logos.length > 0 && <div class="buttons">{logos.map((l) => <img src={l.file} alt={l.name} height="40" />)}</div>}
+      <dl class="facts two-wide">{quotes.map((q) => <div><dt>“{q.text}”</dt><dd>{q.name}, {q.role}, {q.company}</dd></div>)}</dl>
+    </section>
+  )}
+
+  <section class="wrap" style="padding-bottom: 40px"><div class="section-head" style="margin: 0"><h2>Five people free, then ${plans[1].price} each</h2><p class="lead-text">Ten people pay ${plans[1].price! * (10 - freePeople)} a month, with every feature. <a href="/pricing">Compare that with what you pay today</a></p></div></section>
+  <Faq items={faq} />
+  <Closing />
+</Page>
+<script>
+  import { track } from "../scripts/site";
+  const ramp = document.querySelector<HTMLElement>("[data-ramp]")!;
+  const rail = ramp.querySelector<HTMLElement>(".track")!;
+  const tabs = [...ramp.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+  const show = (at: number) => {
+    rail.style.setProperty("--at", String(at));
+    tabs.forEach((tab, i) => {
+      tab.setAttribute("aria-selected", String(i === at));
+      tab.tabIndex = i === at ? 0 : -1;
+      document.getElementById(`panel-${i}`)!.hidden = i !== at;
+    });
+  };
+  tabs.forEach((tab, i) => {
+    tab.addEventListener("click", () => { show(i); track("Step", { name: tab.textContent! }); });
+    tab.addEventListener("keydown", (event) => {
+      const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[event.key];
+      if (to === undefined) return;
+      event.preventDefault();
+      const next = (to + tabs.length) % tabs.length;
+      show(next);
+      tabs[next]!.focus();
+    });
+  });
+</script>

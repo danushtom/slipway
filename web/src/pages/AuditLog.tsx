@@ -11,6 +11,7 @@ import { useOrg } from "./OrgShell";
 const WHAT: Record<string, string> = {
   "org.renamed": "renamed the organisation to",
   "org.plan": "switched to the plan",
+  "org.build_machines": "set the use of our build machines to",
   "member.invited": "invited",
   "member.uninvited": "took back an invitation",
   "member.joined": "joined as",

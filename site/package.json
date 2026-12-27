@@ -1,0 +1,32 @@
+{
+  "name": "slipway-site",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "check": "node scripts/check-launch.mjs",
+    "clips": "node clips/scenes.mjs"
+  },
+  "dependencies": {
+    "@astrojs/rss": "^4.0.20",
+    "@astrojs/sitemap": "^3.7.8",
+    "@fontsource-variable/geist": "^6.0.0",
+    "@fontsource/barlow-semi-condensed": "^6.0.0",
+    "@resvg/resvg-js": "^2.6.2",
+    "astro": "^7.5.3",
+    "satori": "^0.67.1"
+  },
+  "devDependencies": {
+    "@astrojs/check": "^0.9.12",
+    "puppeteer-core": "^26.3.0",
+    "typescript": "^6.0.3"
+  },
+  "overrides": {
+    "css-what": "^8.1.0",
+    "css-select": "^7.0.0",
+    "domutils": "^4.1.2"
+  }
+}

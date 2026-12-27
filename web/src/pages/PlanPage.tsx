@@ -48,10 +48,11 @@ export function PlanPage() {
   return (
     <>
       <PageHead title="Plan" />
-      <section aria-label="Usage" className="grid gap-3 sm:grid-cols-3">
+      <section aria-label="Usage" className={cn("grid gap-3", org.build_machines ? "sm:grid-cols-2 xl:grid-cols-4" : "sm:grid-cols-3")}>
         <Usage label={waiting ? `People, with ${waiting} invited` : "People"} used={org.members.length + waiting} limit={current?.people ?? null} />
         <Usage label="Projects" used={org.project_count} limit={current?.projects ?? null} />
         <Usage label="Files" used={org.storage_bytes} limit={current?.storage ?? null} format={formatSize} />
+        {org.build_machines && <Usage label="Build minutes this month" used={org.build_machines.used_minutes} limit={current?.build_minutes ?? null} />}
       </section>
       <ul className="mt-6 grid gap-3 sm:grid-cols-3">
         {org.plans.map((plan) => {
@@ -61,7 +62,8 @@ export function PlanPage() {
               <div>
                 <h2 className="mb-3 flex items-center justify-between text-base font-semibold">{NAMES[plan.id]}{active && <Badge>Current</Badge>}</h2>
                 <ul className="grid gap-1.5">
-                  {[`${plan.people ?? "Unlimited"} people`, `${plan.projects ?? "Unlimited"} projects`, plan.storage === null ? "Unlimited files" : `${formatSize(plan.storage)} of files`].map((line) => (
+                  {[`${plan.people ?? "Unlimited"} people`, `${plan.projects ?? "Unlimited"} projects`, plan.storage === null ? "Unlimited files" : `${formatSize(plan.storage)} of files`,
+                    ...(org.build_machines ? [`${plan.build_minutes.toLocaleString()} build minutes a month`, `${plan.builds_at_once} ${plan.builds_at_once === 1 ? "job" : "jobs"} at a time on our machines`] : [])].map((line) => (
                     <li key={line} className="flex items-center gap-2"><CheckIcon className="size-4 text-primary" aria-hidden="true" /> {line}</li>
                   ))}
                 </ul>
@@ -73,6 +75,7 @@ export function PlanPage() {
           );
         })}
       </ul>
+      {org.build_machines && <p className="mt-4 text-muted-foreground">Jobs on runners of your own don't use up any minutes{org.plan === "free" ? ", and all free organisations of one owner share theirs" : ""}.</p>}
       <p className="mt-4 text-muted-foreground">
         {!isOwner ? "Only an owner can change the plan."
           : org.plan_changes ? "No payment is taken: this server has no payment provider connected."

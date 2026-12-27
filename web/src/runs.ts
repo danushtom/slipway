@@ -37,6 +37,8 @@ export interface Job {
   approved_by: string | null;
   can_approve: boolean;
   runner: string | null;
+  /** Why it is still waiting for a runner, where the server knows. */
+  waits_for: string | null;
   steps: Step[];
   started_at: string | null;
   finished_at: string | null;

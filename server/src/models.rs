@@ -119,6 +119,9 @@ pub struct Org {
     /// Bytes of attached files, for the same reason.
     #[serde(default)]
     pub storage_bytes: i64,
+    /// Keeps its pipelines off the build machines of this server.
+    #[serde(default)]
+    pub own_machines_only: bool,
     pub created_at: DateTime,
 }
 
@@ -752,6 +755,9 @@ pub struct RunJob {
     pub approved_by: Option<String>,
     pub runner_id: Option<ObjectId>,
     pub runner: Option<String>,
+    /// On whom its time is counted, while and after a build machine of this server does it.
+    #[serde(default)]
+    pub payer: Option<ObjectId>,
     /// SHA-256 of the password the runner clones with. Gone as soon as the job ends.
     pub token: Option<String>,
     pub log_bytes: i64,
@@ -762,12 +768,13 @@ pub struct RunJob {
     pub finished_at: Option<DateTime>,
 }
 
-/// A program on some computer that carries out jobs for an organisation.
+/// A program on some computer that carries out jobs: for one organisation, or for all of them
+/// if it is a build machine of this server.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Runner {
     #[serde(rename = "_id")]
     pub id: ObjectId,
-    pub org_id: ObjectId,
+    pub org_id: Option<ObjectId>,
     pub name: String,
     /// SHA-256 of its token.
     pub token: String,

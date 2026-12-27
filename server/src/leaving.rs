@@ -8,10 +8,10 @@ use mongodb::bson::{Document, doc, oid::ObjectId};
 use crate::{
     AppState, audit,
     db::{
-        ACTIVITY, ATTACHMENTS, AUDIT, COMMENTS, CONNECTION_TOKENS, CONNECTIONS, Db, INVITATIONS,
-        ITEMS, JOBS, KEPT, MAIL_TOKENS, NOTIFICATIONS, ORGS, Op, PACKAGES, PAGE_VERSIONS, PAGES,
-        PARTINGS, PHOTOS, PROJECTS, PULL_COMMENTS, PULLS, PURGES, QUERIES, RUNNERS, RUNS, SECRETS,
-        SESSIONS, TEST_RUNS, TOKENS, USERS,
+        ACTIVITY, ATTACHMENTS, AUDIT, BUILD_TIME, COMMENTS, CONNECTION_TOKENS, CONNECTIONS, Db,
+        INVITATIONS, ITEMS, JOBS, KEPT, MAIL_TOKENS, NOTIFICATIONS, ORGS, Op, PACKAGES,
+        PAGE_VERSIONS, PAGES, PARTINGS, PHOTOS, PROJECTS, PULL_COMMENTS, PULLS, PURGES, QUERIES,
+        RUNNERS, RUNS, SECRETS, SESSIONS, TEST_RUNS, TOKENS, USERS,
     },
     error::{ApiResult, bad},
     live, mail,
@@ -72,6 +72,7 @@ pub async fn removal_ops(db: &Db, org: &Org) -> ApiResult<(Vec<Op>, Vec<ObjectId
     for name in [RUNNERS, AUDIT, INVITATIONS] {
         ops.push(Op::DeleteMany(name, inside.clone()));
     }
+    ops.push(Op::DeleteMany(BUILD_TIME, doc! { "payer": org.id }));
     ops.push(live::org_changed(org.id));
     Ok((ops, projects.iter().map(|p| p.id).collect()))
 }
@@ -167,6 +168,7 @@ pub async fn delete_account(state: &AppState, user: &User) -> ApiResult<Rest> {
     ops.push(Op::DeleteMany(QUERIES, private));
     ops.push(Op::DeleteMany(INVITATIONS, doc! { "email": &user.email }));
     ops.push(Op::DeleteMany(PHOTOS, doc! { "_id": user.id }));
+    ops.push(Op::DeleteMany(BUILD_TIME, doc! { "payer": user.id }));
     ops.push(Op::DeleteOne(USERS, doc! { "_id": user.id }));
     let parting = doc! { "_id": user.id, "name": &user.name, "orgs": named_in };
     ops.push(Op::Insert(PARTINGS, parting.clone()));

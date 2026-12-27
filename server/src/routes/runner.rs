@@ -11,7 +11,7 @@ use axum::{
 };
 use futures_util::TryStreamExt;
 use mongodb::{
-    bson::{Bson, DateTime, doc, oid::ObjectId, to_bson, to_document},
+    bson::{Bson, DateTime, Document, doc, oid::ObjectId, to_bson, to_document},
     options::ReturnDocument,
 };
 use serde::{Deserialize, Serialize};
@@ -22,7 +22,7 @@ use crate::{
     auth::{digest, new_token},
     db::{KEPT, Op},
     error::{ApiError, ApiResult, bad},
-    live,
+    hosted, live,
     models::{Kept, KeptFor, Progress, RunJob, Runner},
     pipeline::{Step, is_name},
     runs::{self, advance},
@@ -141,19 +141,41 @@ async fn take(
     runner: &Runner,
     labels: &[&String],
 ) -> ApiResult<Option<Assignment>> {
+    let Some(org) = runner.org_id else {
+        for (jobs, payer, minutes) in hosted::next(state, labels).await? {
+            let taken = take_one(state, runner, jobs, Some((payer, minutes))).await?;
+            if taken.is_some() {
+                return Ok(taken);
+            }
+        }
+        return Ok(None);
+    };
+    let mut suits = vec![Bson::Null];
+    suits.extend(labels.iter().map(|label| Bson::from(label.as_str())));
+    let jobs = doc! { "org_id": org, "status": "queued", "runs_on": { "$in": suits } };
+    take_one(state, runner, jobs, None).await
+}
+
+/// `counted` is for build machines of this server: on whom the time goes, and how many minutes
+/// the job may take at most.
+async fn take_one(
+    state: &AppState,
+    runner: &Runner,
+    jobs: Document,
+    counted: Option<(ObjectId, i64)>,
+) -> ApiResult<Option<Assignment>> {
     let db = &state.db;
     let token = format!("{JOB_PREFIX}{}", new_token());
     let now = DateTime::now();
-    let mut suits = vec![Bson::Null];
-    suits.extend(labels.iter().map(|label| Bson::from(label.as_str())));
     let found = db
         .jobs()
         .find_one_and_update(
-            doc! { "org_id": runner.org_id, "status": "queued", "runs_on": { "$in": suits } },
+            jobs,
             doc! { "$set": {
                 "status": "running",
                 "runner_id": runner.id,
                 "runner": &runner.name,
+                "payer": counted.map(|(payer, _)| payer),
                 "token": digest(&token),
                 "started_at": now,
                 "heard_at": now,
@@ -165,7 +187,12 @@ async fn take(
     let Some(job) = found else { return Ok(None) };
     advance(state, job.run_id).await?;
     match assignment(state, &job, token).await {
-        Ok(assignment) => Ok(Some(assignment)),
+        Ok(mut assignment) => {
+            if let Some((_, minutes)) = counted {
+                assignment.timeout_minutes = assignment.timeout_minutes.min(minutes);
+            }
+            Ok(Some(assignment))
+        }
         Err(ApiError::BadRequest(reason)) => {
             finish_job(state, &job, Progress::Failed, Some(reason)).await?;
             Ok(None)
@@ -328,7 +355,18 @@ pub async fn report(
             .await?;
     }
     let update = doc! { "$set": set, "$inc": { "log_bytes": size } };
-    db.jobs().update_one(doc! { "_id": job.id }, update).await?;
+    // As it was before, so that the time between two reports is counted once.
+    let before = db
+        .jobs()
+        .find_one_and_update(doc! { "_id": job.id, "status": "running" }, update)
+        .await?;
+    if let Some(before) = before
+        && !hosted::count(&state, &before, now).await?
+    {
+        let reason = "This month's build minutes are used up.".to_owned();
+        finish_job(&state, &job, Progress::Failed, Some(reason)).await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     if report.status.is_some() {
         db.write_all(&[live::run_changed(job.project_id, job.run)])
             .await?;
@@ -365,18 +403,23 @@ async fn finish_job(
     status: Progress,
     error: Option<String>,
 ) -> ApiResult<()> {
+    let now = DateTime::now();
     let set = doc! {
         "status": to_bson(&status)?,
         "error": error,
-        "finished_at": DateTime::now(),
+        "finished_at": now,
+        "heard_at": now,
         "token": Bson::Null,
     };
     let running = doc! { "_id": job.id, "status": "running" };
-    state
+    let before = state
         .db
         .jobs()
-        .update_one(running, doc! { "$set": set })
+        .find_one_and_update(running, doc! { "$set": set })
         .await?;
+    if let Some(before) = before {
+        hosted::count(state, &before, now).await?;
+    }
     // Steps that were never reached did not fail; they were not tried.
     let unreached = doc! { "$set": { "steps.$[step].status": "skipped" } };
     state

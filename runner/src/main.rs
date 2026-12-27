@@ -3,6 +3,7 @@
 
 mod machine;
 mod mask;
+mod sandbox;
 mod server;
 mod work;
 
@@ -10,11 +11,16 @@ use std::{env, path::PathBuf, sync::Arc, time::Duration};
 
 use tokio::sync::watch;
 
-use crate::server::Server;
+use crate::{sandbox::Images, server::Server};
 
 pub struct Config {
     /// Run steps right on this computer instead of in containers.
     pub on_host: bool,
+    /// For the code of strangers: containers in a sandbox. Only then are there `images`.
+    pub sandbox: bool,
+    pub images: Option<Images>,
+    /// Bytes that the files of a job may take.
+    pub disk: u64,
     /// Shell for steps on this computer.
     pub shell: String,
     pub folder: PathBuf,
@@ -38,10 +44,22 @@ async fn main() -> Result<(), Failure> {
         .filter(|l| !l.is_empty())
         .map(str::to_owned);
     let server = Arc::new(Server::new(&url, &token, labels.collect())?);
+    let mode = var("SLIPWAY_RUNNER_MODE", "container");
+    if !["container", "host", "sandbox"].contains(&mode.as_str()) {
+        // A typing mistake must not take away a wall.
+        return Err("SLIPWAY_RUNNER_MODE can be container, sandbox or host.".into());
+    }
+    let sandbox = mode == "sandbox";
+    let disk = var("SLIPWAY_RUNNER_DISK_GB", "20").parse::<u64>()? * 1024 * 1024 * 1024;
+    let folder: PathBuf = var("SLIPWAY_RUNNER_DIR", &env::temp_dir().to_string_lossy()).into();
+    let images: usize = var("SLIPWAY_RUNNER_IMAGES", "10").parse()?;
     let config = Arc::new(Config {
-        on_host: var("SLIPWAY_RUNNER_MODE", "container") == "host",
+        on_host: mode == "host",
+        sandbox,
+        images: sandbox.then(|| Images::new(&folder, images, disk)),
+        disk,
         shell: var("SLIPWAY_RUNNER_SHELL", "sh"),
-        folder: var("SLIPWAY_RUNNER_DIR", &env::temp_dir().to_string_lossy()).into(),
+        folder,
         memory: var("SLIPWAY_RUNNER_MEMORY", "2g"),
         cpus: var("SLIPWAY_RUNNER_CPUS", "2"),
         network: var("SLIPWAY_RUNNER_NETWORK", "bridge"),
@@ -49,6 +67,10 @@ async fn main() -> Result<(), Failure> {
     let at_once: usize = var("SLIPWAY_RUNNER_JOBS", "1").parse()?;
     if config.on_host {
         println!("Jobs run right on this computer. Only do this for people you trust with it.");
+    }
+    if config.sandbox {
+        sandbox::check(&config).await?;
+        println!("Jobs run in a sandbox, and can't reach this computer or its network.");
     }
     println!("Waiting for jobs from {url}");
 

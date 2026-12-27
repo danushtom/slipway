@@ -165,7 +165,7 @@ function OneJob({ path, run, job }: { path: ProjectPath; run: number; job: Job }
         {job.error && <span className="w-full text-xs text-destructive">{job.error}</span>}
       </header>
       {error && <div className="p-3"><ErrorText>{error.message}</ErrorText></div>}
-      {job.status === "queued" && <p className="p-4 text-muted-foreground">Waiting for a runner to take it. If none does, check that one is connected in the organisation's settings.</p>}
+      {job.status === "queued" && <p className="p-4 text-muted-foreground">{job.waits_for ?? "Waiting for a runner to take it. If none does, check that one is connected in the organisation's settings."}</p>}
       {!waiting && (
         <ol className="divide-y">
           {job.steps.map((step, i) => {

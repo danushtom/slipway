@@ -79,6 +79,82 @@ to: `https://your-domain/api/auth/sso/callback`.
 People are recognised by the email address the first time, and by who they are to the
 service from then on. New people still need an invitation where sign-up is not open.
 
+## Build machines
+
+Without them, every organisation connects a runner of its own to use pipelines. With them, you
+offer build minutes, and pipelines work from the first push. They run the code of strangers next to
+the code of other strangers, so they need more care than anything else here.
+
+### How jobs are kept apart
+
+| Way | What it means | Why or why not |
+|---|---|---|
+| Container | Shares the kernel of the machine | One mistake in the kernel opens the machine and every other job. Fine for your own team, not for strangers |
+| **gVisor** | Each job talks to a kernel of its own, written for this in a safe language. Hardly anything reaches the real one | **What we use.** Works on every ordinary cloud server, starts in a second |
+| Firecracker | A small virtual machine for each job | As strong as it gets, but on AWS it needs a bare-metal server, for several dollars an hour |
+| A new server for each job | AWS starts one and deletes it | Very strong. Each job waits for it, and the server needs the right to start others |
+
+Around the sandbox there is a second wall. A firewall keeps jobs away from the machine, its network,
+private addresses and the address where clouds hand out their keys (`169.254.169.254`). Only the
+ports 22, 53, 80 and 443 lead out, so no spam and few of the doors that mining pools use. The runner
+tries all of that when it starts, and takes no jobs if one of its trial calls gets through. A job
+gets the secrets of its own project, a password for its own repository that ends with it, and
+nothing else. The token of the machine stays outside.
+
+What remains: gVisor does not protect against leaks through the processor itself, such as Spectre.
+If a customer needs that ruled out, give them machines of their own as an ordinary runner. Install
+updates of the system and of gVisor every month, by running the script again.
+
+### Setting one up
+
+1. Take a server that does nothing else, with Debian or Ubuntu. On AWS a `t4g.large` or `m7g.large`
+   with 100 GB of disk is a good start. Give it **no IAM role**, no open ports in its security
+   group, and lock its own address for keys:
+
+   ```sh
+   aws ec2 modify-instance-metadata-options --instance-id i-… \
+     --http-tokens required --http-put-response-hop-limit 1 --http-endpoint enabled
+   ```
+
+2. Make its token on the server that runs Slipway. It is shown once:
+
+   ```sh
+   docker compose exec slipway slipway add-build-machine berlin-1
+   ```
+
+3. On the new machine, as root:
+
+   ```sh
+   git clone <this repository> slipway && cd slipway
+   SLIPWAY_URL=https://slipway.example.com SLIPWAY_RUNNER_TOKEN=slipway_runner_… deploy/build-machine.sh
+   ```
+
+   It installs Docker and gVisor, sets the firewall and starts the runner. The last lines should say
+   that jobs run in a sandbox and that it is waiting for jobs.
+
+`slipway build-machines` lists them and says when each was last seen.
+`slipway remove-build-machine berlin-1` takes one away; its token stops working at once.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `SLIPWAY_RUNNER_JOBS` | `1` | Jobs at the same time. Memory and processors are needed for each |
+| `SLIPWAY_RUNNER_CPUS`, `_MEMORY` | `2`, `4g` | The most one job can use |
+| `SLIPWAY_RUNNER_DISK_GB` | `20` | A job that writes more is stopped. No larger image is fetched either |
+| `SLIPWAY_RUNNER_IMAGES` | `10` | How many images to keep for later jobs. The one used longest ago goes first |
+| `SLIPWAY_RUNNER_LABELS` | | For jobs with `runs_on` |
+
+### Minutes and money
+
+The plans have 100, 1,000 and 3,000 minutes a month, for 1, 3 and 6 jobs at the same time. Change that
+in `server/src/plans.rs`. A `t4g.large` costs about $49 a month. With one job at a time it has about
+43,000 minutes in it, so a minute costs a tenth of a cent if the machine is always busy, and more the
+less it is used. Start with one, and add another when jobs wait.
+
+Time is counted every few seconds while a job runs, not when it ends, so deleting a project gives no
+minutes back. At the limit, a running job is stopped and others wait. To make mining not worth the
+trouble, all free organisations of one owner share their minutes, one job runs at a time, and where
+the server can send email, that owner has to confirm their address first.
+
 ## All settings
 
 | Name | Default | Purpose |

@@ -17,3 +17,7 @@ node_modules
 id_rsa*
 id_ed25519*
 .claude/settings.local.json
+
+/site/dist
+/site/.astro
+*.tsbuildinfo

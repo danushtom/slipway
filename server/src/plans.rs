@@ -22,6 +22,12 @@ pub struct Limits {
     pub projects: Option<i64>,
     /// Bytes of attached files.
     pub storage: Option<i64>,
+    /// Minutes a month on the build machines of this server, where it has some. Never without a
+    /// limit: every one of them costs money. A minute costs about 0.11 cents on a machine that
+    /// is well used (see docs/DEPLOY.md).
+    pub build_minutes: i64,
+    /// Jobs on those machines at the same time.
+    pub builds_at_once: i64,
 }
 
 impl Plan {
@@ -33,16 +39,23 @@ impl Plan {
                 people: Some(5),
                 projects: Some(3),
                 storage: Some(500 * MB),
+                build_minutes: 100,
+                builds_at_once: 1,
             },
             Self::Team => Limits {
                 people: Some(50),
                 projects: Some(50),
                 storage: Some(20 * 1024 * MB),
+                build_minutes: 1000,
+                builds_at_once: 3,
             },
             Self::Business => Limits {
                 people: None,
                 projects: None,
-                storage: None,
+                // Far more than a team needs. Without any limit, one customer could cost more than they pay.
+                storage: Some(1024 * 1024 * MB),
+                build_minutes: 3000,
+                builds_at_once: 6,
             },
         }
     }
@@ -61,10 +74,12 @@ pub fn has_room(limit: Option<i64>, count: i64) -> bool {
     limit.is_none_or(|limit| count < limit)
 }
 
-/// "500 MB" or "20 GB".
+/// "500 MB", "20 GB" or "1 TB".
 pub fn megabytes(bytes: i64) -> String {
     let mb = bytes / MB;
-    if mb >= 1024 {
+    if mb >= 1024 * 1024 {
+        format!("{} TB", mb / (1024 * 1024))
+    } else if mb >= 1024 {
         format!("{} GB", mb / 1024)
     } else {
         format!("{mb} MB")

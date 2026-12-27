@@ -1,0 +1,33 @@
+---
+import Page from "../layouts/Page.astro";
+import { app, brand, company, signUp } from "../settings";
+---
+<Page>
+  <section class="wrap page-head door">
+    <h1>Sign in to {brand.name}</h1>
+    <p class="lead-text">Your boards, code and docs are waiting where you left them.</p>
+    {app && <p><a class="button" href={`${app}/`} data-event="SignIn">Go to your organisation</a></p>}
+    <form data-own-server>
+      <h2>{app ? "Does your team run its own Slipway?" : "Where is your team's Slipway?"}</h2>
+      <p>{app ? "Then it has an address of its own. " : ""}You find it in your invitation, or your administrator knows it.</p>
+      <label for="address">Address</label>
+      <div class="row"><input id="address" name="address" required inputmode="url" autocomplete="url" spellcheck="false" placeholder="slipway.your-company.com" /><button class="button quiet">Open it</button></div>
+      <p class="error" role="alert" hidden>That doesn't look like an address. Try something like slipway.your-company.com.</p>
+    </form>
+    <p class="note">Can't get in? "Forgot password" on the sign-in form sends you a link. If that doesn't help, write to <a href={`mailto:${company.email}?subject=Sign-in`}>{company.email}</a>. New here? <a href={signUp} data-event="Start" data-where="sign-in">Start free</a></p>
+  </section>
+</Page>
+<script>
+  const form = document.querySelector<HTMLFormElement>("[data-own-server]")!;
+  form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const typed = form.querySelector("input")!.value.trim();
+    const error = form.querySelector<HTMLElement>(".error")!;
+    // Only a web address, and always over HTTPS unless it is this very computer.
+    const local = /^(https?:\/\/)?(localhost|127\.0\.0\.1)(:\d+)?\/?$/i.test(typed);
+    const url = URL.parse(/^https?:\/\//i.test(typed) ? typed : `${local ? "http" : "https"}://${typed}`);
+    const good = url && /^https?:$/.test(url.protocol) && !url.username && (local || /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(url.hostname));
+    error.hidden = !!good;
+    if (good) location.href = `${local ? url.protocol : "https:"}//${url.host}/`;
+  });
+</script>

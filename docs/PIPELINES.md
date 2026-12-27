@@ -49,6 +49,25 @@ request counts for that pull request, unless the push alone would already start 
 Every job also has `CI`, `SLIPWAY_BRANCH`, `SLIPWAY_SHA`, `SLIPWAY_RUN`, `SLIPWAY_JOB`,
 `SLIPWAY_REPO`, `SLIPWAY_PROJECT`, `SLIPWAY_PULL` and `SLIPWAY_ENVIRONMENT`.
 
+## Where jobs run
+
+On the build machines of whoever runs the server, if there are any, or on a runner of your own.
+
+**Our build machines** need no setting up. Each plan has a number of minutes a month and of jobs
+at the same time, which the plan page shows. Real time counts, from the moment a machine takes a
+job until it ends. A job can take up to 60 minutes there. Each one gets a sandbox of its own that is
+deleted afterwards, with 2 processors, 4 GB of memory and 20 GB of disk unless the operator chose
+otherwise. From inside, a job reaches the internet over the ports 22, 80 and 443, and nothing else:
+no other job, no private address, no mail server. Docker isn't available to jobs, so build images
+on a runner of your own.
+
+**A runner of your own** goes first whenever it is connected and has the label that a job asks for.
+What it does is never counted. Owners and admins can also switch our machines off under Settings.
+Then your code only goes to computers of yours.
+
+A run that waits says why: because minutes are used up, because others of yours are still running,
+or because nobody has the label it asks for.
+
 ## Runners
 
 An organisation's owners and admins add runners under Settings, which gives a token. A runner
@@ -79,7 +98,7 @@ docker run -d --restart unless-stopped --name slipway-runner \
 | `SLIPWAY_RUNNER_MEMORY` | `2g` | Most memory for a job |
 | `SLIPWAY_RUNNER_CPUS` | `2` | Most processors for a job |
 | `SLIPWAY_RUNNER_NETWORK` | `bridge` | Docker network for jobs |
-| `SLIPWAY_RUNNER_MODE` | `container` | `host` runs steps right on the computer, without a container |
+| `SLIPWAY_RUNNER_MODE` | `container` | `host` runs steps right on the computer, without a container. `sandbox` is for the code of strangers; see [DEPLOY.md](DEPLOY.md#build-machines) |
 | `SLIPWAY_RUNNER_SHELL` | `sh` | Shell for `host` mode |
 | `SLIPWAY_RUNNER_DIR` | temporary folder | Where code is checked out |
 
@@ -89,9 +108,9 @@ docker run -d --restart unless-stopped --name slipway-runner \
   container limits memory, processors and rights, but it is not a wall against someone
   determined, and the runner itself controls Docker on its computer, which is as good as
   being its administrator. Give runners a computer of their own, with nothing else on it,
-  and share them only with people you trust. For strangers, use a fresh virtual machine per
-  job.
-- Jobs can reach the network the runner is in.
+  and share them only with people you trust. The build machines of a server do the jobs of
+  strangers, so they work differently: see [DEPLOY.md](DEPLOY.md#build-machines).
+- Jobs can reach the network the runner is in, except on such a build machine.
 - Anyone who can push can write a job that asks for a project's secret and sends it
   somewhere. Keep a secret for an environment that needs approval when that matters.
 - Secrets are encrypted in the database and hidden in logs line by line. A job that changes

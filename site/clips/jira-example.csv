@@ -1,0 +1,7 @@
+Issue key,Issue Type,Summary,Status,Priority,Assignee,Story Points,Labels
+SHOP-14,Story,Pay with a saved card,To Do,High,Jonas Lind,5,payments
+SHOP-15,Story,Show the total in euros and pounds,To Do,Medium,Amara Diallo,3,payments
+SHOP-16,Bug,Address form loses the postcode,In Progress,Highest,Tomás Rivera,2,checkout
+SHOP-17,Task,Write the help page about refunds,To Do,Low,Maya Okafor,1,help
+SHOP-18,Bug,Coupon is counted twice,Done,High,Kenji Mori,2,checkout
+SHOP-19,Story,Track a parcel without signing in,To Do,Medium,Ingrid Solberg,3,delivery
