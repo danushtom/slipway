@@ -98,6 +98,11 @@ pub fn attached(about: &Value) -> Result<Option<Value>, Trouble> {
     Ok(Some(json!({ "type": part, "source": source })))
 }
 
+/// A text among the fields that the AI fills in, with what belongs in it.
+pub fn says(about: &str) -> Value {
+    json!({ "type": "string", "description": about })
+}
+
 /// Ways to change a text that is there already, which every page with a text has.
 pub const REWRITE: &str = "rewrite";
 
