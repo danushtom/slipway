@@ -6,20 +6,21 @@ use axum::{
     extract::State,
     response::{IntoResponse, Response},
 };
+use mongodb::bson::oid::ObjectId;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
 use super::{
     Api,
     chat::{Feed, feed},
-    claude::{Ask, Effort, End},
+    claude::{Ask, Claude, Effort, End},
     door::{Acting, Door, Trouble, Via},
     kit, settings,
 };
 use crate::{
     AppState,
     auth::{CurrentUser, here},
+    db::Db,
     error::{ApiResult, bad},
     routes::{Body, Path},
 };
@@ -105,6 +106,7 @@ fn rewrite(note: &str, about: &Value) -> Result<Draft, Trouble> {
     if text.is_empty() {
         return Err("Write something first, then it can be changed.".into());
     }
+    let task;
     let how = match about["way"].as_str().unwrap_or_default() {
         "shorter" => "Make it shorter. Keep every fact, name, date and amount.",
         "clearer" => {
@@ -112,6 +114,17 @@ fn rewrite(note: &str, about: &Value) -> Result<Draft, Trouble> {
         }
         "friendlier" => "Make it friendlier and still professional. Keep what it says.",
         "formal" => "Make it more formal. Keep what it says.",
+        "translate" => {
+            let language = about["language"].as_str().unwrap_or_default().trim();
+            if language.is_empty() || language.chars().count() > 40 {
+                return Err("Choose a language.".into());
+            }
+            task = format!(
+                "Translate it into {language}, the way a native speaker would write it. Leave \
+                 names, figures, codes, links and formatting as they are."
+            );
+            &task
+        }
         _ if note.trim().is_empty() => return Err("Say what to change.".into()),
         _ => "Change it as the person asks.",
     };
@@ -156,58 +169,68 @@ pub async fn write(
     let draft = draft.map_err(|Trouble(reason)| bad(reason))?;
     let claude = settings::ready(&state, &here, draft.part).await?;
 
-    let (send, events) = mpsc::channel::<Value>(64);
+    let (out, events) = Feed::new();
     let (db, org) = (state.db.clone(), here.org.id);
     let system = format!("{} {RULES}\n{}", kit::ABOUT, kit::person(&here));
     tokio::spawn(async move {
-        let mut content = draft.files;
-        content.push(
-            json!({ "type": "text", "text": format!("<material>\n{}\n</material>", draft.facts) }),
-        );
-        content.push(json!({ "type": "text", "text": draft.task }));
-        let fields = draft.shape.is_some();
-        let ask = Ask {
-            system: &system,
-            tools: Vec::new(),
-            messages: vec![json!({ "role": "user", "content": content })],
-            effort: draft.effort,
-            shape: draft.shape,
-            most: MOST,
-        };
-        let out = Feed(send);
-        let said = claude
-            .say(ask, |text| if fields { out.open() } else { out.text(text) })
-            .await;
-        let said = match said {
-            Ok(said) => said,
-            Err(Trouble(reason)) => return out.wrong(&reason).await,
-        };
-        if let Err(error) = settings::note(
-            &db,
-            org,
-            said.used,
-            !matches!(said.end, End::Declined | End::Unusable),
-        )
-        .await
-        {
-            tracing::warn!(?error, "the use of AI was not noted");
+        if let Err(Trouble(reason)) = answer(&db, org, &claude, &system, draft, &out).await {
+            out.wrong(&reason);
         }
-        match said.end {
-            End::Done if fields => match serde_json::from_str::<Value>(&said.text()) {
-                Ok(found) => out.send(json!({ "type": "fields", "fields": found })).await,
-                Err(_) => {
-                    out.wrong("The AI gave no answer that can be used. Try again.")
-                        .await
-                }
-            },
-            End::Done | End::Cut if !fields => {}
-            End::Declined => out.wrong("The AI would rather not write this.").await,
-            _ => {
-                out.wrong("The AI gave no answer that can be used. Try again.")
-                    .await
-            }
-        }
-        out.send(json!({ "type": "done" })).await;
+        out.send(json!({ "type": "done" }));
     });
     Ok(feed(&state, events).into_response())
+}
+
+const USELESS: &str = "The AI gave no answer that can be used. Try again.";
+
+/// Lets the AI write it, and passes it on. If the page is closed meanwhile, it stops.
+async fn answer(
+    db: &Db,
+    org: ObjectId,
+    claude: &Claude,
+    system: &str,
+    draft: Draft,
+    out: &Feed,
+) -> Result<(), Trouble> {
+    let fields = draft.shape.is_some();
+    // Nothing in the material can look like its end.
+    let facts = draft.facts.to_string().replace("</", "<\\/");
+    let mut content = draft.files;
+    content.push(json!({ "type": "text", "text": format!("<material>\n{facts}\n</material>") }));
+    content.push(json!({ "type": "text", "text": draft.task }));
+    let ask = Ask {
+        system,
+        tools: Vec::new(),
+        messages: vec![json!({ "role": "user", "content": content })],
+        effort: draft.effort,
+        shape: draft.shape,
+        most: MOST,
+    };
+    let hear = |text: &str| {
+        // Half of the fields are of no use to a page.
+        if !fields {
+            out.text(text);
+        }
+    };
+    let said = tokio::select! {
+        said = claude.say(ask, hear) => said?,
+        () = out.left() => return Ok(()),
+    };
+    let counts = !matches!(said.end, End::Declined | End::Unusable);
+    if let Err(error) = settings::note(db, org, said.used, counts).await {
+        tracing::warn!(?error, "the use of AI was not noted");
+    }
+    match said.end {
+        End::Done if fields => {
+            let found: Value = serde_json::from_str(&said.text()).map_err(|_| USELESS)?;
+            out.send(json!({ "type": "fields", "fields": found }));
+            Ok(())
+        }
+        End::Done => Ok(()),
+        End::Cut if !fields => {
+            Err("It got too long, so the end is missing. Ask for something shorter.".into())
+        }
+        End::Declined => Err("The AI would rather not write this.".into()),
+        _ => Err(USELESS.into()),
+    }
 }

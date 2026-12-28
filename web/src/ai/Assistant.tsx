@@ -33,10 +33,11 @@ export function Talk({ org }: { org: string }) {
   const stop = useRef<AbortController | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
 
-  // Leaving the panel does not stop an answer from being written down, but nobody waits for it.
+  // Leaving the panel stops the answer, and what was read of it stays in the conversation.
   useEffect(() => { field.current?.focus(); return () => stop.current?.abort(); }, []);
 
-  const run = useCallback(async (path: string, body: unknown, takeBack?: () => void) => {
+  /** Says whether the conversation is still the open one when it is done. */
+  const run = useCallback(async (path: string, body: unknown, takeBack?: () => void): Promise<boolean> => {
     const control = new AbortController();
     stop.current = control;
     setBusy(true);
@@ -59,18 +60,21 @@ export function Talk({ org }: { org: string }) {
     };
     try {
       await listen(path, body, control.signal, heard);
+      // Another conversation may be open by now, which this has nothing to do with.
+      if (stop.current !== control) return false;
       if (control.signal.aborted) settle();
     } catch (error) {
+      if (stop.current !== control) return false;
       settle();
       setWrong(error instanceof Error ? error.message : "That did not work.");
       takeBack?.();
+    } finally {
+      void client.invalidateQueries({ queryKey: ["ai", org] });
+      void client.invalidateQueries({ queryKey: ["ai-chats", org] });
     }
-    if (stop.current === control) {
-      setBusy(false);
-      stop.current = null;
-    }
-    client.invalidateQueries({ queryKey: ["ai", org] });
-    client.invalidateQueries({ queryKey: ["ai-chats", org] });
+    setBusy(false);
+    stop.current = null;
+    return true;
   }, [client, org]);
 
   const send = useCallback((question: string) => {
@@ -95,17 +99,22 @@ export function Talk({ org }: { org: string }) {
     send(wanted.text);
   }, [wanted, busy, send]);
 
-  function begin() {
+  /** Puts another conversation into the panel, or none. */
+  function turnTo(found: { id: string; title: string; shown: Shown[] } | null) {
     stop.current?.abort();
-    setChat(null); setTitle(""); setShown([]); setText(""); setWrong(null); setPast(false); setBusy(false); setChoices({});
+    stop.current = null;
+    setChat(found?.id ?? null); setTitle(found?.title ?? ""); setShown(found?.shown ?? []);
+    setText(""); setWrong(null); setPast(false); setBusy(false); setChoices({});
+  }
+
+  function begin() {
+    turnTo(null);
     field.current?.focus();
   }
 
   async function open(id: string) {
-    stop.current?.abort();
     try {
-      const found = await aiApi.chat(org, id);
-      setChat(found.id); setTitle(found.title); setShown(found.shown); setText(""); setWrong(null); setPast(false); setBusy(false); setChoices({});
+      turnTo(await aiApi.chat(org, id));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "That did not work.");
     }
@@ -119,10 +128,10 @@ export function Talk({ org }: { org: string }) {
     const said = waiting.filter((one) => all[one.id]).map((one) => one.id);
     setShown((list) => list.map((one) => (one.kind === "wants" && one.state === "waiting" ? { ...one, state: all[one.id] ? "done" : "refused" } : one)));
     setChoices({});
-    void run(`/orgs/${org}/ai/chats/${chat}/decide`, { yes: said }).then(async () => {
+    void run(`/orgs/${org}/ai/chats/${chat}/decide`, { yes: said }).then(async (open) => {
       // What came of it is on the server.
-      const found = chat && (await aiApi.chat(org, chat).catch(() => null));
-      if (found && !found.busy) setShown(found.shown);
+      const found = open && chat && (await aiApi.chat(org, chat).catch(() => null));
+      if (found && !found.busy && !stop.current) setShown(found.shown);
     });
   }
 

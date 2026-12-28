@@ -33,6 +33,13 @@ pub struct Settings {
     pub apps: bool,
 }
 
+impl Settings {
+    /// Whether the company did not turn this part off.
+    pub fn wants(&self, part: &str) -> bool {
+        !self.off.iter().any(|off| off == part)
+    }
+}
+
 /// The key of the assistant itself among the parts.
 pub const ASSISTANT: &str = "assistant";
 
@@ -89,7 +96,7 @@ pub async fn ready(state: &AppState, here: &Here, part: &str) -> ApiResult<std::
         return Err(ApiError::Unavailable("AI is not set up on this server."));
     };
     let settings = &here.org.ai;
-    if !settings.on || settings.off.iter().any(|off| off == part) {
+    if !settings.on || !settings.wants(part) {
         return Err(ApiError::Forbidden(
             "This is turned off here. An admin can turn it on in Settings, AI.",
         ));
@@ -106,11 +113,10 @@ pub async fn ready(state: &AppState, here: &Here, part: &str) -> ApiResult<std::
 
 fn view(state: &AppState, here: &Here, used: i64) -> Value {
     let settings = &here.org.ai;
-    let on = |key: &str| !settings.off.iter().any(|off| off == key);
     let parts = kit::parts();
     let parts: Vec<Value> = parts
         .iter()
-        .map(|part| json!({ "key": part.key, "name": part.name, "about": part.about, "on": on(part.key) }))
+        .map(|part| json!({ "key": part.key, "name": part.name, "about": part.about, "on": settings.wants(part.key) }))
         .collect();
     json!({
         // Without a key on the server nobody can turn it on.
@@ -170,7 +176,7 @@ pub async fn change(
     if before.off != wanted.off {
         let left: Vec<&str> = parts
             .iter()
-            .filter(|part| !wanted.off.iter().any(|off| off == part.key))
+            .filter(|part| wanted.wants(part.key))
             .map(|part| part.name)
             .collect();
         notes.push(audit::note(

@@ -4,11 +4,14 @@ There are two ways to use AI here. **The assistant in Slipway** opens with "Ask"
 turned it on under AI, and the server has a key ([DEPLOY.md](DEPLOY.md#ai)). It answers questions with the access
 of whoever asks, only within the organisation that is open, and asks before it changes anything.
 
-Inside pages it writes and explains, each part only if an admin leaves it on: descriptions of items, what an item could
-be split into, items and sprints in short, release notes from what a sprint has finished, pull requests, why a pipeline
-run failed, pages in the docs, and steps for test cases. It only suggests: a person reads it and decides.
+Inside pages it writes and explains, each part only if an admin leaves it on: descriptions of items, type, priority,
+points, tags and a person for a new item, items from the notes of a meeting or a photo of a whiteboard, what an item
+could be split into, queries from a question in words, items and sprints in short, release notes from what a sprint has
+finished, pull requests, why a pipeline run failed, pages in the docs, and steps for test cases. Every longer text can be
+made shorter, clearer or friendlier, or translated. It only suggests: a person reads it and decides.
 
-"Worth a look" on the overview finds what is stuck, late or failing by plain rules, without AI.
+Two things work by plain rules, without AI: "Worth a look" on the overview finds what is stuck, late or failing, and a new
+item shows others with much the same title, so that nobody reports a bug twice.
 
 The other way is to **bring your own AI app**, which is what the rest of this page is about.
 

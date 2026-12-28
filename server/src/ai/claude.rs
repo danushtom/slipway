@@ -136,13 +136,8 @@ impl Claude {
         })
     }
 
-    /// Asks once, and passes the text on while it comes. `heard` says whether anybody is still
-    /// listening; if not, it stops.
-    pub async fn say(
-        &self,
-        ask: Ask<'_>,
-        mut heard: impl FnMut(&str) -> bool,
-    ) -> Result<Said, Trouble> {
+    /// Asks once, and passes the text on while it comes. Whoever stops waiting for it ends it.
+    pub async fn say(&self, ask: Ask<'_>, mut heard: impl FnMut(&str)) -> Result<Said, Trouble> {
         let odd = |error: &dyn std::fmt::Display| {
             tracing::error!(%error, "a request to the AI can't be put together");
             Trouble::from("Something went wrong on the server.")
@@ -198,9 +193,8 @@ impl Claude {
             unwell(&error, kind)
         };
         while let Some(event) = stream.try_next().await.map_err(broken)? {
-            // Also while it thinks and has nothing to say yet.
-            if !heard(event.text_delta().unwrap_or_default()) {
-                return Err("Stopped.".into());
+            if let Some(text) = event.text_delta() {
+                heard(text);
             }
         }
         let message = stream.final_message().await.map_err(broken)?;

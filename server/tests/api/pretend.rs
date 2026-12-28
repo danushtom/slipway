@@ -5,17 +5,23 @@
 
 use std::{
     collections::VecDeque,
+    convert::Infallible,
     sync::{Arc, Mutex},
 };
 
 use axum::{
     Json, Router,
+    body::Body,
     extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
     routing::post,
 };
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
+
+/// In place of a reason for the end: there is none.
+const STALLS: &str = "stalls";
 
 #[derive(Default)]
 struct Part {
@@ -67,6 +73,24 @@ impl Pretend {
             content.push(json!({ "type": "tool_use", "id": id, "name": name, "input": input }));
         }
         self.next(StatusCode::OK, content, "tool_use");
+    }
+
+    /// The next answer begins with this text and then does not go on.
+    pub fn stalls(&self, text: &str) {
+        self.next(
+            StatusCode::OK,
+            vec![json!({ "type": "text", "text": text })],
+            STALLS,
+        );
+    }
+
+    /// The next answer is this text, and too long.
+    pub fn runs_out(&self, text: &str) {
+        self.next(
+            StatusCode::OK,
+            vec![json!({ "type": "text", "text": text })],
+            "max_tokens",
+        );
     }
 
     pub fn declines(&self) {
@@ -140,8 +164,13 @@ async fn answer(State(pretend): State<Pretend>, Json(asked): Json<Value>) -> Res
         );
         events.push(json!({ "type": "content_block_stop", "index": i }));
     }
-    events.push(json!({ "type": "message_delta", "delta": { "stop_reason": stop, "stop_sequence": null }, "usage": usage }));
-    events.push(json!({ "type": "message_stop" }));
+    let stalls = stop == STALLS;
+    if stalls {
+        events.pop();
+    } else {
+        events.push(json!({ "type": "message_delta", "delta": { "stop_reason": stop, "stop_sequence": null }, "usage": usage }));
+        events.push(json!({ "type": "message_stop" }));
+    }
     let lines: String = events
         .iter()
         .map(|event| {
@@ -151,7 +180,12 @@ async fn answer(State(pretend): State<Pretend>, Json(asked): Json<Value>) -> Res
             )
         })
         .collect();
-    ([(header::CONTENT_TYPE, "text/event-stream")], lines).into_response()
+    let lines = stream::once(async { Ok::<_, Infallible>(lines) });
+    let body = match stalls {
+        true => Body::from_stream(lines.chain(stream::pending())),
+        false => Body::from_stream(lines),
+    };
+    ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response()
 }
 
 /// The news in a stream that the app sent.

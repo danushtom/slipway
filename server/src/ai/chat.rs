@@ -185,35 +185,40 @@ fn rules(here: &Here) -> String {
 // ---- What the page hears while it waits ----
 
 /// Where the news about an answer goes.
-#[derive(Clone)]
-pub struct Feed(pub mpsc::Sender<Value>);
+///
+/// Nothing is held back or left out when a page is slow. An answer is limited in its length, so
+/// there is never much that waits.
+pub struct Feed(mpsc::UnboundedSender<Value>);
+
+pub type News = mpsc::UnboundedReceiver<Value>;
 
 impl Feed {
-    pub fn open(&self) -> bool {
-        !self.0.is_closed()
+    pub fn new() -> (Self, News) {
+        let (send, news) = mpsc::unbounded_channel();
+        (Self(send), news)
     }
 
-    /// Says whether anybody is still there.
-    pub fn text(&self, text: &str) -> bool {
-        if text.is_empty() {
-            return self.open();
-        }
-        // If the page is slow, it gets the whole text at the end.
-        let sent = self.0.try_send(json!({ "type": "text", "text": text }));
-        !matches!(sent, Err(mpsc::error::TrySendError::Closed(_)))
+    /// Waits until nobody listens any more.
+    pub async fn left(&self) {
+        self.0.closed().await;
     }
 
-    pub async fn send(&self, news: Value) {
-        let _ = self.0.send(news).await;
+    pub fn send(&self, news: Value) {
+        // If nobody listens any more, there is nobody to tell.
+        let _ = self.0.send(news);
     }
 
-    pub async fn wrong(&self, reason: &str) {
-        self.send(json!({ "type": "wrong", "error": reason })).await;
+    pub fn text(&self, text: &str) {
+        self.send(json!({ "type": "text", "text": text }));
+    }
+
+    pub fn wrong(&self, reason: &str) {
+        self.send(json!({ "type": "wrong", "error": reason }));
     }
 }
 
 /// A stream of news that ends with the answer, or when the server closes.
-pub fn feed(state: &AppState, events: mpsc::Receiver<Value>) -> impl IntoResponse + use<> {
+pub fn feed(state: &AppState, events: News) -> impl IntoResponse + use<> {
     let closing = state.hub.closing();
     let news = stream::unfold((events, closing), |(mut events, mut closing)| async move {
         let next = tokio::select! {
@@ -458,7 +463,7 @@ fn start(
     chat: Chat,
     counts: bool,
 ) -> ApiResult<Response> {
-    let (send, events) = mpsc::channel::<Value>(256);
+    let (out, events) = Feed::new();
     let answer = feed(&state, events).into_response();
     let known = kit::known(&here).into_iter().collect();
     let acting = Acting::new(here.user, Via::Assistant, false);
@@ -470,7 +475,7 @@ fn start(
         org_id: here.org.id,
         claude,
         chat,
-        out: Feed(send),
+        out,
         counts,
     };
     tokio::spawn(work.go());
@@ -495,7 +500,7 @@ struct Work {
 impl Work {
     async fn go(mut self) {
         let news = json!({ "type": "chat", "id": self.chat.id.to_hex(), "title": self.chat.title });
-        self.out.send(news).await;
+        self.out.send(news);
         let (messages, shown) = (self.chat.messages.len(), self.chat.shown.len());
         let new = self.counts;
         let result = self.think().await;
@@ -510,7 +515,7 @@ impl Work {
                 self.chat.messages.pop();
                 self.chat.shown.truncate(shown - 1);
             }
-            self.out.wrong(reason).await;
+            self.out.wrong(reason);
         }
         let empty = self.chat.messages.is_empty();
         let saved = if empty {
@@ -528,9 +533,7 @@ impl Work {
         if let Err(error) = saved {
             tracing::error!(?error, "a conversation was not saved");
         }
-        self.out
-            .send(json!({ "type": "done", "kept": !empty }))
-            .await;
+        self.out.send(json!({ "type": "done", "kept": !empty }));
     }
 
     async fn think(&mut self) -> Result<(), Trouble> {
@@ -560,8 +563,18 @@ impl Work {
                 shape: None,
                 most: MOST,
             };
-            let out = self.out.clone();
-            let said = self.claude.say(ask, |text| out.text(text)).await?;
+            let mut heard = String::new();
+            let hear = |text: &str| {
+                heard.push_str(text);
+                self.out.text(text);
+            };
+            let said = tokio::select! {
+                said = self.claude.say(ask, hear) => said?,
+                () = self.out.left() => {
+                    self.stopped(&heard).await;
+                    return Ok(());
+                }
+            };
             // What it declines is not an answer.
             let answers = !matches!(said.end, End::Declined | End::Unusable);
             self.note(said.used, answers).await;
@@ -597,16 +610,26 @@ impl Work {
                     return Ok(());
                 }
             }
-            if !self.out.open() {
-                return Err("Stopped.".into());
-            }
         }
         let text = "I looked in many places and am still not done. Ask for a smaller part of it.";
         self.out.text(text);
         self.chat.shown.push(Shown::Said { text: text.into() });
-        let last = json!({ "role": "assistant", "content": [{ "type": "text", "text": text }] });
-        self.chat.messages.push(last.to_string());
+        self.chat.messages.push(said_so(text));
         Ok(())
+    }
+
+    /// The person pressed Stop, or left. What they read so far stays, so that they can go on from
+    /// there, and it counts. How many tokens it took would only have come at its end.
+    async fn stopped(&mut self, heard: &str) {
+        let heard = heard.trim();
+        let text = if heard.is_empty() {
+            "(The person stopped this answer.)"
+        } else {
+            self.chat.shown.push(Shown::Said { text: heard.into() });
+            self.note(Used::default(), true).await;
+            heard
+        };
+        self.chat.messages.push(said_so(text));
     }
 
     async fn note(&mut self, used: Used, answers: bool) {
@@ -634,8 +657,7 @@ impl Work {
         }
         for (_, tool, _) in &reads {
             self.out
-                .send(json!({ "type": "using", "title": tool.title }))
-                .await;
+                .send(json!({ "type": "using", "title": tool.title }));
         }
         let work = reads
             .iter()
@@ -675,9 +697,7 @@ impl Work {
                 state: WantState::Waiting,
                 note: String::new(),
             };
-            self.out
-                .send(json!({ "type": "wants", "want": want }))
-                .await;
+            self.out.send(json!({ "type": "wants", "want": want }));
             self.chat.shown.push(Shown::Wants(want));
             self.chat.waiting.push(Waiting {
                 id,
@@ -694,9 +714,7 @@ impl Work {
             .push(json!({ "role": "user", "content": results }).to_string());
         false
     }
-}
 
-impl Work {
     /// What everything is called that was looked up in this conversation.
     fn names(&self) -> HashMap<String, String> {
         let mut names = self.known.clone();
@@ -723,6 +741,11 @@ impl Work {
     }
 }
 
+/// A text as a message of the assistant.
+fn said_so(text: &str) -> String {
+    json!({ "role": "assistant", "content": [{ "type": "text", "text": text }] }).to_string()
+}
+
 /// A message without what the model thought by itself.
 fn forget_thoughts(message: &str) -> String {
     let Ok(mut message) = serde_json::from_str::<Value>(message) else {
@@ -741,6 +764,15 @@ fn forget_thoughts(message: &str) -> String {
 
 // ---- Conversations ----
 
+/// What the list needs of a conversation, which can be large.
+#[derive(Deserialize)]
+struct Headline {
+    #[serde(rename = "_id")]
+    id: ObjectId,
+    title: String,
+    touched_at: DateTime,
+}
+
 #[derive(Serialize)]
 pub struct ChatLine {
     id: String,
@@ -755,11 +787,15 @@ pub async fn list(
 ) -> ApiResult<Json<Vec<ChatLine>>> {
     let here = here(&state.db, user, &slug).await?;
     let mine = doc! { "org_id": here.org.id, "user_id": here.user.id };
-    let chats = state.db.kept::<Chat>(CHATS);
-    let found = chats.find(mine);
-    let found = found.sort(doc! { "touched_at": -1 }).limit(50).await?;
-    let found: Vec<Chat> = found.try_collect().await?;
-    let line = |chat: Chat| ChatLine {
+    let chats = state.db.kept::<Headline>(CHATS);
+    let found = chats
+        .find(mine)
+        .projection(doc! { "title": 1, "touched_at": 1 })
+        .sort(doc! { "touched_at": -1 })
+        .limit(50)
+        .await?;
+    let found: Vec<Headline> = found.try_collect().await?;
+    let line = |chat: Headline| ChatLine {
         id: chat.id.to_hex(),
         title: chat.title,
         at: iso(chat.touched_at),

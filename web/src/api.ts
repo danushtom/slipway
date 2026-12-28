@@ -147,6 +147,8 @@ export interface Definition {
   sort: { field: string; descending: boolean } | null;
 }
 
+/** An item whose title is much like another. */
+export type SimilarItem = Pick<Item, "number" | "type" | "title" | "state"> & { category: Category };
 export interface SavedQuery {
   id: string;
   name: string;
@@ -495,6 +497,7 @@ export const api = {
     request<ItemPage>("GET", `${projectAt(path)}/items${query({ ...filters, after })}`, undefined, signal),
   item: (path: ProjectPath, number: number) =>
     request<ItemDetail>("GET", `${projectAt(path)}/items/${number}`),
+  similar: (path: ProjectPath, title: string) => request<SimilarItem[]>("GET", `${projectAt(path)}/items/similar?title=${encodeURIComponent(title)}`),
   createItem: (path: ProjectPath, body: Partial<ItemFields> & Pick<ItemFields, "type" | "title">) =>
     request<Item>("POST", `${projectAt(path)}/items`, body),
   updateItem: (path: ProjectPath, number: number, body: Partial<ItemFields> & { rev: number }) =>

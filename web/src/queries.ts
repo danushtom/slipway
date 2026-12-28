@@ -59,6 +59,22 @@ export function runnable(definition: Definition, project: Pick<Project, "fields"
   return { ...definition, sort, conditions: definition.conditions.filter((c) => known.has(c.field) && isComplete(c)) };
 }
 
+/** A definition as the AI gives it: every value is a text, and nothing is an empty one. */
+export interface Said { match: Definition["match"]; conditions: { field: string; test: Test; values: string[] }[]; sort_by: string; descending: boolean; missing: string }
+
+/** Makes a definition of it, and leaves out what the project does not have. */
+export function fromSaid(said: Said, project: Pick<Project, "fields">): Definition {
+  const columns = columnsOf(project);
+  const conditions = said.conditions.flatMap(({ field, test, values }): Condition[] => {
+    const type = columns.find((one) => one.id === field)?.type;
+    if (!type || !TESTS[type].some((one) => one.id === test)) return [];
+    const number = type === "number" || field === "priority" || test === "within";
+    const value = (text: string) => (text === "" ? null : number ? Number(text) : text);
+    return [{ field, test, values: takesValue(test) ? values.map(value).filter((one) => !Number.isNaN(one)) : [] }];
+  });
+  return runnable({ match: said.match, conditions, sort: said.sort_by ? { field: said.sort_by, descending: said.descending } : null }, project);
+}
+
 export const EVERYTHING: Definition = { match: "all", conditions: [], sort: null };
 export const NOT_FINISHED: Definition = { match: "all", conditions: [{ field: "category", test: "is_not", values: ["done"] }], sort: null };
 

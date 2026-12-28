@@ -80,6 +80,87 @@ where
 }
 
 #[tokio::test]
+async fn new_items_find_their_like_and_their_fields() {
+    with_ai(|guest, claude| async move {
+        let ada = ada_with_project(&guest).await;
+        let old = json!({ "type": "bug", "title": "Login crashes on Safari", "tags": ["login"], "points": 3 });
+        ada.item(old).await;
+        ada.item(json!({ "type": "story", "title": "Export the invoices" })).await;
+        let similar = "/orgs/acme/projects/WEB/items/similar?title=";
+        let (_, found) = ada.get(&format!("{similar}Crash%20at%20login")).await;
+        assert_eq!((&found[0]["number"], &found[1]), (&json!(1), &Value::Null), "{found}");
+        assert_eq!(ada.get(&format!("{similar}the")).await.1, json!([]));
+        let eve = guest.sign_up("Eve").await;
+        assert_eq!(eve.get(&format!("{similar}login")).await.0, StatusCode::NOT_FOUND);
+
+        ada.allow("acme", true, &["notes"], true).await;
+        let fields = r#"{ "type": "bug", "priority": 1, "points": 3, "assignee": "", "tags": ["login"], "why": "As WEB-1" }"#;
+        claude.says(fields);
+        let about = json!({ "project": "WEB", "title": "Crash at login", "text": "" });
+        let heard = ada.stream("/draft", json!({ "kind": "fields", "about": about })).await;
+        assert_eq!(heard[0]["fields"]["priority"], 1);
+        let sent = claude.last()[0]["text"].to_string();
+        assert!(sent.contains("Login crashes on Safari") && sent.contains("Ada"), "{sent}");
+
+        claude.says(r#"{ "match": "all", "conditions": [], "sort_by": "", "descending": false, "missing": "" }"#);
+        let query = json!({ "kind": "query", "note": "open bugs", "about": { "project": "WEB" } });
+        ada.stream("/draft", query).await;
+        let asked = claude.asked().last().unwrap().to_string();
+        assert!(asked.contains("open bugs") && asked.contains("@current"), "{asked}");
+
+        // A part that is off stays off, and nothing comes of nothing.
+        let notes = |text: &str| json!({ "kind": "notes", "about": { "project": "WEB", "text": text } });
+        ada.refused("/draft", notes("Fix it"), StatusCode::FORBIDDEN).await;
+        ada.refused("/draft", notes(" "), StatusCode::BAD_REQUEST).await;
+        ada.allow("acme", true, &[], true).await;
+        claude.says(r#"{ "items": [{ "type": "task", "title": "Fix it", "description": "", "assignee": "", "why": "Fix it" }] }"#);
+        let heard = ada.stream("/draft", notes("Ada: fix it by Friday")).await;
+        assert_eq!(heard[0]["fields"]["items"][0]["title"], "Fix it");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_answer_can_be_stopped_and_the_conversation_goes_on() {
+    with_ai(|guest, claude| async move {
+        let ada = ada_with_project(&guest).await;
+        ada.allow("acme", true, &[], true).await;
+        claude.stalls("One, two, three and so on");
+        let request = Request::post("/api/orgs/acme/ai/ask")
+            .header(header::COOKIE, ada.cookie.clone().unwrap())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "text": "Count for me" }).to_string()))
+            .unwrap();
+        let answer = ada.app.clone().oneshot(request).await.unwrap();
+        let (mut body, mut heard) = (answer.into_body(), Vec::new());
+        while !said(&news(&heard)).contains("three") {
+            let frame = body.frame().await.expect("it goes on").unwrap();
+            heard.extend_from_slice(&frame.into_data().unwrap());
+        }
+        drop(body);
+        let chat = news(&heard)[0]["id"].as_str().unwrap().to_owned();
+        let path = format!("/orgs/acme/ai/chats/{chat}");
+        let shown = loop {
+            let (_, found) = ada.get(&path).await;
+            if found["busy"] == false {
+                break found["shown"].clone();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        };
+        assert!(
+            shown[1]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("One, two, three")
+        );
+        claude.says("Four.");
+        let next = json!({ "chat": chat, "text": "And then?", "page": "/o/acme" });
+        assert_eq!(said(&ada.stream("/ask", next).await), "Four.");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn the_assistant_stays_in_its_organisation() {
     with_ai(|guest, claude| async move {
         let ada = ada_with_project(&guest).await;

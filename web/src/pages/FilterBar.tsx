@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { projectAt, query } from "../api";
 import type { Filters } from "../api";
 import { useProject } from "../data";
+import { FromNotes } from "../FromNotes";
 import { TransferMenu, download } from "../exporting";
 import { isPending } from "../pending";
 import { SearchSelect, kindOptions, memberOptions, sprintOptions } from "../SearchSelect";
@@ -95,7 +96,7 @@ export function FilterBar() {
       {active && (
         <Button variant="ghost" onClick={() => { setSearch(""); set({ q: "", type: "", assignee: "", sprint: "" }); }}>Clear filters</Button>
       )}
-      <div className="ml-auto"><ItemTransfer filters={filters} /></div>
+      <div className="ml-auto flex gap-2">{canEdit && <FromNotes />}<ItemTransfer filters={filters} /></div>
       {canEdit && (
         <Button
           onClick={() => newItem({ sprint_id: filters.sprint && filters.sprint !== "none" ? filters.sprint : null })}

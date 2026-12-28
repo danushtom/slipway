@@ -27,6 +27,7 @@ mod ranking;
 mod repos;
 pub mod runner;
 mod runs;
+mod similar;
 mod sprints;
 pub mod sso;
 mod tests;
@@ -450,6 +451,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/orgs/{org}/projects/{key}/items",
             get(items::list).post(items::create),
+        )
+        .route(
+            "/orgs/{org}/projects/{key}/items/similar",
+            get(similar::list),
         )
         .route(
             "/orgs/{org}/projects/{key}/items/{number}",

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownIcon, ArrowUpIcon, PlusIcon, UsersIcon, XIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, PlusIcon, SparklesIcon, UsersIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import { useSearchParams } from "react-router";
@@ -8,7 +8,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { NativeSelect } from "@/components/ui/native-select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { api, projectAt } from "../api";
+import { useAi } from "../ai/api";
+import { useDraft } from "../ai/Write";
+import { api, projectAt, splitPath } from "../api";
 import type { Condition, Definition, SavedQuery, Test } from "../api";
 import { useProject } from "../data";
 import { formatAgo, formatMoment, toDay } from "../dates";
@@ -18,8 +20,8 @@ import { useDebounced, useTitle } from "../hooks";
 import { flatten } from "../lists";
 import { LineSkeletons, LoadMore, RowSkeletons } from "../loading";
 import { MultiSelect } from "../MultiSelect";
-import { NOT_FINISHED, TESTS, columnsOf, fromLink, runnable, sortsOf, takesValue } from "../queries";
-import type { Column } from "../queries";
+import { NOT_FINISHED, TESTS, columnsOf, fromLink, fromSaid, runnable, sortsOf, takesValue } from "../queries";
+import type { Column, Said } from "../queries";
 import { fromKey, toKey, useSearch, valuesOf } from "../search";
 import { SearchSelect } from "../SearchSelect";
 import { StateBadge } from "../states";
@@ -99,6 +101,7 @@ function Editor({ saved, start, all, onOpen }: { saved: SavedQuery | null; /** W
           )}
         </div>
       </PageHead>
+      <InWords onFound={setDraft} />
       <Builder definition={definition} onChange={setDraft} />
       <Results definition={definition} />
       {naming && (
@@ -107,6 +110,33 @@ function Editor({ saved, start, all, onOpen }: { saved: SavedQuery | null; /** W
         </Modal>
       )}
     </>
+  );
+}
+
+/** Turns a question into conditions, which can then be changed. */
+function InWords({ onFound }: { onFound: (definition: Definition) => void }) {
+  const { project, path } = useProject();
+  const { org } = splitPath(path);
+  const { has } = useAi(org);
+  const { busy, wrong, draft } = useDraft(org);
+  const [text, setText] = useState("");
+  const [missing, setMissing] = useState("");
+  if (!has("queries")) return null;
+  async function find() {
+    const said = await draft<Said>("query", { project: project.key }, text);
+    if (!said) return;
+    onFound(fromSaid(said, project));
+    setMissing(said.missing);
+  }
+  return (
+    <form className="mb-3 grid gap-1.5" onSubmit={(e) => { e.preventDefault(); void find(); }}>
+      <div className="flex gap-2">
+        <Input value={text} onChange={(e) => setText(e.target.value)} maxLength={500} aria-label="What you look for, in words" placeholder="Say what you look for, such as: urgent bugs of this sprint that nobody has yet" />
+        <Button type="submit" variant="outline" pending={busy} disabled={!text.trim()}><SparklesIcon /> Find</Button>
+      </div>
+      {missing && !busy && <p role="status" className="animate-in text-sm text-muted-foreground duration-200 fade-in-0">{missing}</p>}
+      {wrong && <ErrorText>{wrong}</ErrorText>}
+    </form>
   );
 }
 

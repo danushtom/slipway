@@ -2,6 +2,7 @@ import { SparklesIcon, Undo2Icon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Button } from "../components/ui/button";
+import { NativeSelect } from "../components/ui/native-select";
 import { Popover, PopoverContent, PopoverTrigger } from "../components/ui/popover";
 import { Textarea } from "../components/ui/textarea";
 import { focusFirst } from "../hooks";
@@ -10,6 +11,7 @@ import { ErrorText } from "../ui";
 import { listen, useAi } from "./api";
 
 const WAYS = [["clearer", "Clearer"], ["shorter", "Shorter"], ["friendlier", "Friendlier"], ["formal", "More formal"]] as const;
+const LANGUAGES = ["English", "Hindi", "Tamil", "Telugu", "Kannada", "Malayalam", "Marathi", "Bengali", "Gujarati", "Punjabi", "Urdu", "Arabic", "French", "German", "Spanish"];
 
 /** Asks for a draft and collects it while it comes. */
 export function useDraft(org: string) {
@@ -68,7 +70,7 @@ export function WriteButton({ org, part = "writing", kind, about, current, onUse
   const change = !!current?.trim() && has("writing");
   if (!(kind ? has(part) || change : change)) return null;
   const write = () => void draft(kind!, about?.(), note);
-  const rewrite = (way: string) => void draft("rewrite", { text: current, way }, note);
+  const rewrite = (way: string, language?: string) => void draft("rewrite", { text: current, way, language }, note);
   return (
     <Popover open={open} onOpenChange={(now) => { setOpen(now); if (!now) { stop(); clear(); setNote(""); } }}>
       <PopoverTrigger asChild><Button type="button" variant="ghost" size="sm" className={cn("text-primary hover:text-primary", className)}><SparklesIcon /> {label}</Button></PopoverTrigger>
@@ -79,14 +81,15 @@ export function WriteButton({ org, part = "writing", kind, about, current, onUse
         {wrong && <ErrorText>{wrong}</ErrorText>}
         {text && !busy ? (
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" onClick={() => { onUse(text.trim()); setOpen(false); clear(); setNote(""); }}>Use it</Button>
+            {!wrong && <Button type="button" size="sm" onClick={() => { onUse(text.trim()); setOpen(false); clear(); setNote(""); }}>Use it</Button>}
             <Button type="button" size="sm" variant="outline" onClick={clear}><Undo2Icon /> Try again</Button>
-            <span className="ml-auto text-xs text-muted-foreground">Read it before you use it.</span>
+            {!wrong && <span className="ml-auto text-xs text-muted-foreground">Read it before you use it.</span>}
           </div>
         ) : busy ? <Button type="button" size="sm" variant="outline" className="justify-self-start self-start" onClick={() => { stop(); clear(); }}>Stop</Button> : (
           <div className="flex flex-wrap gap-1.5">
             {kind && has(part) && <Button type="button" size="sm" onClick={write}>Write it</Button>}
             {change && WAYS.map(([way, name]) => <Button key={way} type="button" size="sm" variant="outline" onClick={() => rewrite(way)}>{name}</Button>)}
+            {change && <NativeSelect size="sm" aria-label="Translate" value="" onChange={(e) => rewrite("translate", e.target.value)}><option value="" disabled>Translate</option>{LANGUAGES.map((name) => <option key={name}>{name}</option>)}</NativeSelect>}
             {change && !kind && note.trim() && <Button type="button" size="sm" onClick={() => rewrite("asked")}>Do that</Button>}
           </div>
         )}
