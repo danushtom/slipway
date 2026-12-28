@@ -5,6 +5,8 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { InWords } from "../../ai/InWords";
+import { splitPath } from "../../api";
 import type { ProjectPath } from "../../api";
 import { shortSha } from "../../code";
 import { useProject } from "../../data";
@@ -75,6 +77,7 @@ export function RunPage() {
           )}
         </div>
       ))}
+      {run.jobs.some((job) => job.status === "failed") && <InWords org={splitPath(path).org} part="runs" kind="run" about={{ project: project.key, number, repo: run.repo, sha: run.sha, job: open?.status === "failed" ? open.key : "" }} title="Why it failed" hint="Reads the end of the log and the changes of this commit, and says what to try." action="Find out" />}
       {open && <OneJob key={open.key} path={path} run={number} job={open} />}
       {run.artifacts.length > 0 && (
         <section>

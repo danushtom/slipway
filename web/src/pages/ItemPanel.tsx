@@ -21,6 +21,7 @@ import { mentionedIn, splitMentions } from "../mentions";
 import { cn } from "@/lib/utils";
 import { isPending, stableKey } from "../pending";
 import { SearchSelect, kindOptions, memberOptions, priorityOptions, sprintOptions, stateOptions } from "../SearchSelect";
+import { SplitUp } from "../SplitUp";
 import { ConfirmButton, ErrorText, Field, KINDS, KindIcon, PRIORITIES, Person, itemName, kindLabel, kindLevel } from "../ui";
 import { ItemCode } from "../ItemCode";
 import { OwnFields } from "../OwnFields";
@@ -275,6 +276,7 @@ function ChildList({ item, context }: PartProps) {
         ))}
       </ul>}
       <LoadMore query={query} skeleton={<LineSkeletons count={2} />} />
+      {canEdit && <SplitUp org={splitPath(context.path).org} item={itemName(context.path, item.number)} kinds={kinds.map((k) => k.id)} onAdd={(chosen) => chosen.reduce<Promise<unknown>>((before, one) => before.then(() => create.mutateAsync({ type: one.type, title: one.title.slice(0, 200), parent: item.number, sprint_id: item.sprint_id })), Promise.resolve())} />}
       {canEdit && (
         <form className="mt-2 flex gap-2" onSubmit={onSubmit}>
           <SearchSelect label="Type of new item" className="shrink-0" value={kind} onChange={(value) => setKind(value as Kind)} options={kindOptions(kinds)} />

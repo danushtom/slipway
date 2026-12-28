@@ -184,6 +184,7 @@ export function Sprints() {
                 </div>
                 {total > 0 && (charts[sprint.id] ?? phase === "Active") && <div className="border-t pt-4"><Burndown path={path} sprint={sprint} /></div>}
                 {total > 0 && (charts[sprint.id] ?? phase === "Active") && <InWords org={splitPath(path).org} part="sprints" kind="sprint" about={{ project: project.key, sprint: sprint.name }} title={phase === "Ended" ? "How it went" : "How it goes"} hint="What is done, what is at risk, and what to talk about, with the items it rests on." action="Put it in words" />}
+                {total > 0 && (charts[sprint.id] ?? phase === "Active") && <InWords org={splitPath(path).org} part="releases" kind="release" about={{ project: project.key, sprint: sprint.name }} title="Release notes" hint="What is new for the people who use it, from the items that are done. You can change it and copy it." action="Write them" ask="For whom? Such as: customers of the shop" />}
                 {planning[sprint.id] && <div className="animate-in border-t pt-4 duration-200 fade-in-0 slide-in-from-top-1"><CapacityTable sprint={sprint} /></div>}
               </li>
             );

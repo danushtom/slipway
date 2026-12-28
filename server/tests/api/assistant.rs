@@ -194,6 +194,76 @@ async fn help_in_pages_knows_what_it_is_about() {
 }
 
 #[tokio::test]
+async fn items_are_split_and_what_is_done_becomes_release_notes() {
+    with_ai(|guest, claude| async move {
+        let ada = ada_with_project(&guest).await;
+        let eve = guest.sign_up("Eve").await;
+        ada.allow("acme", true, &[], true).await;
+        let sent = || json!(claude.last()).to_string();
+        let story = ada.item(json!({ "type": "story", "title": "Pay by card", "description": "Cards of all kinds" })).await;
+        ada.item(json!({ "type": "task", "title": "Choose a provider", "parent": story })).await;
+        let split = |kinds: Value| json!({ "kind": "split", "about": { "item": format!("WEB-{story}"), "kinds": kinds } });
+        let made = json!({ "items": [{ "type": "task", "title": "Add a form for the card", "why": "To type it in" }], "ask": [] });
+        claude.says(&made.to_string());
+        let heard = ada.stream("/draft", split(json!(["task", "nonsense"]))).await;
+        assert_eq!(heard.iter().find(|one| one["type"] == "fields").unwrap()["fields"], made);
+        assert!(sent().contains("Choose a provider"), "what is there already is known: {}", sent());
+        let shape = claude.asked().last().unwrap()["output_config"].to_string();
+        assert!(shape.contains(r#""enum":["task"]"#), "{shape}");
+        // It only suggests.
+        assert_eq!(ada.page("/orgs/acme/projects/WEB/items").await.len(), 2);
+        ada.refused("/draft", split(json!([])), StatusCode::BAD_REQUEST).await;
+        eve.refused("/draft", split(json!(["task"])), StatusCode::NOT_FOUND).await;
+
+        let (status, sprint) = ada.post("/orgs/acme/projects/WEB/sprints", json!({ "name": "Week 1", "start": "2026-12-21", "end": "2027-01-03", "goal": "" })).await;
+        assert_eq!(status, StatusCode::CREATED, "{sprint}");
+        let notes = json!({ "kind": "release", "about": { "project": "WEB", "sprint": "Week 1" } });
+        ada.refused("/draft", notes.clone(), StatusCode::BAD_REQUEST).await;
+        let done = ada.item(json!({ "type": "story", "title": "Search by colour", "sprint_id": sprint["id"] })).await;
+        ada.item(json!({ "type": "story", "title": "Half a thing", "sprint_id": sprint["id"] })).await;
+        let states = ada.get("/orgs/acme/projects/WEB").await.1["states"].clone();
+        let last = states.as_array().unwrap().iter().find(|one| one["category"] == "done").unwrap()["id"].clone();
+        let (status, answer) = ada.patch(&format!("/orgs/acme/projects/WEB/items/{done}"), json!({ "rev": 1, "state": last })).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        claude.says("## New");
+        ada.stream("/draft", notes).await;
+        assert!(sent().contains("Search by colour") && !sent().contains("Half a thing"), "{}", sent());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_failed_run_is_explained_from_its_log() {
+    with_ai(|guest, claude| async move {
+        let ada = ada_with_project(&guest).await;
+        ada.allow("acme", true, &[], true).await;
+        let (status, repo) = ada.post("/orgs/acme/projects/WEB/repos", json!({ "name": "shop", "description": "", "readme": false })).await;
+        assert_eq!(status, StatusCode::CREATED, "{repo}");
+        let runner = TestRunner::new(&guest, &ada, "Box").await;
+        let work = Work::new(&guest, &ada, "shop").await;
+        work.commit("main", &[(".slipway.yml", "jobs: { test: { steps: [make] } }"), ("sum.txt", "one plus one is three\n")], "Count").await;
+        work.push("main").await;
+        let job = runner.claim(&[]).await;
+        let report = format!("jobs/{}/report", job["id"].as_str().unwrap());
+        runner.post(&report, json!({ "step": 0, "status": "running" })).await;
+        runner.post(&report, json!({ "step": 0, "text": "expected 2, got 3\n" })).await;
+        let run = ada.page("/orgs/acme/projects/WEB/runs").await[0].clone();
+        let why = json!({ "kind": "run", "about": { "project": "WEB", "number": run["number"], "repo": "shop", "sha": run["sha"] } });
+        ada.refused("/draft", why.clone(), StatusCode::BAD_REQUEST).await;
+        runner.post(&report, json!({ "step": 0, "status": "failed" })).await;
+        runner.finish(&job, false).await;
+        claude.says("It adds up wrongly.");
+        ada.stream("/draft", why.clone()).await;
+        let sent = json!(claude.last()).to_string();
+        assert!(sent.contains("expected 2, got 3") && sent.contains("one plus one is three"), "{sent}");
+        let bob = guest.sign_up("Bob").await;
+        ada.bring_in(&bob, "acme", "member").await;
+        bob.refused("/draft", why, StatusCode::BAD_REQUEST).await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn reviewers_get_the_changes_explained() {
     with_ai(|guest, claude| async move {
         let ada = ada_with_project(&guest).await;

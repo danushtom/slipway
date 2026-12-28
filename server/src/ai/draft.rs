@@ -67,10 +67,34 @@ impl Draft {
         self
     }
 
+    pub fn with(mut self, file: Option<Value>) -> Self {
+        self.files.extend(file);
+        self
+    }
+
     pub fn careful(mut self) -> Self {
         self.effort = Effort::Medium;
         self
     }
+}
+
+/// The photo or PDF that the page sent along, as a part of a message. None if there is none.
+pub fn attached(about: &Value) -> Result<Option<Value>, Trouble> {
+    let word = |name: &str| about[name].as_str().unwrap_or_default();
+    let (kind, data) = (word("type"), word("data"));
+    if kind.is_empty() && data.is_empty() {
+        return Ok(None);
+    }
+    let part = match kind {
+        "application/pdf" => "document",
+        "image/jpeg" | "image/png" | "image/webp" => "image",
+        _ => return Err("Choose a PDF, or a photo as JPG, PNG or WebP.".into()),
+    };
+    if data.is_empty() {
+        return Err("The file is empty.".into());
+    }
+    let source = json!({ "type": "base64", "media_type": kind, "data": data });
+    Ok(Some(json!({ "type": part, "source": source })))
 }
 
 /// Ways to change a text that is there already, which every page with a text has.

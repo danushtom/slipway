@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// The day the built-in texts last changed in a way that matters to people.
-pub const BUILT_IN: &str = "2026-12-25";
+pub const BUILT_IN: &str = "2026-12-28";
 const TERMS: &str = include_str!("../legal/terms.md");
 const PRIVACY: &str = include_str!("../legal/privacy.md");
 const PROCESSING: &str = include_str!("../legal/processing.md");
