@@ -38,7 +38,7 @@ const faq = [
   { q: "Do we have to host our code in Slipway?", a: "No. You can use the boards, docs and tests alone. Pull requests, pipelines and the links between commits and work items need the repository to be in Slipway. A connection to GitHub is planned, but not there yet." },
   { q: "Do we need a server of our own?", a: "No. We host Slipway for you, with updates and daily backups. If you would rather keep it in your own house, the same Slipway runs on a Linux server with Docker." },
   { q: "Where do pipelines run?", a: "On our build machines, with minutes in every plan and each job sealed off from all others. Or on a computer that you connect, such as a small server or a spare machine in the office. That one goes first, and its time isn't counted." },
-  { q: "Which AI apps can connect?", a: "Any app that speaks MCP, such as Claude, Claude Code, Cursor and VS Code. An app gets the access of the person who connects it, and can be limited to reading." },
+  { q: "Which AI apps can connect?", a: "Any app that speaks MCP, such as Claude, Claude Code, Cursor and VS Code. An app gets the access of the person who connects it, and can be limited to reading. There is also an assistant inside Slipway, which stays off until you turn it on." },
   { q: "How do we get our data out again?", a: "One button puts a whole project into a ZIP file with tables and Markdown pages. Repositories come out with an ordinary git clone." },
 ];
 const features = inOrder(await getCollection("features"));
@@ -87,9 +87,9 @@ const data = [
 
   <section class="band wrap pair turn">
     <div class="text">
-      <h2>Let Claude do the paperwork</h2>
-      <p class="lead-text">Connect Claude, Cursor or another AI app and talk to your project. It sees what you can see and changes only what you may change. If you like, it only reads.</p>
-      <p><a href="/features/ai">What AI apps can do in Slipway</a></p>
+      <h2>Let AI do the paperwork</h2>
+      <p class="lead-text">Turn meeting notes into items, hear why a run failed, and talk to your project, in Slipway or from Claude, Cursor or another AI app. It sees what you can see and asks before it changes something.</p>
+      <p><a href="/features/ai">What AI does in Slipway</a></p>
     </div>
     <div>
       <div class="talk">

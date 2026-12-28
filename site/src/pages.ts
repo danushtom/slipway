@@ -3,7 +3,7 @@ import { getCollection } from "astro:content";
 /** Title and description of every page that is not written in src/content. */
 export const PAGES: Record<string, { title: string; description: string }> = {
   "/": { title: "Slipway: plan, build and launch in one place", description: "Boards, Git, pipelines, docs and tests in one tool, hosted for you or on your own server. Bring your work over from Jira or Azure DevOps with a CSV file." },
-  "/features": { title: "Features", description: "Everything in Slipway: boards and sprints, Git and pull requests, pipelines, docs, tests, dashboards and a connection for AI apps." },
+  "/features": { title: "Features", description: "Everything in Slipway: boards and sprints, Git and pull requests, pipelines, docs, tests, dashboards, AI, and a connection for AI apps." },
   "/hosting": { title: "Hosted by us, or on your own server", description: "Sign up and start on our servers, with updates and daily backups taken care of. Or run the same Slipway on a Linux server of your own." },
   "/pricing": { title: "Pricing", description: "The first five people are free on every plan, then $4 a month each. Every feature is in every plan. See what ten people pay here and elsewhere." },
   "/compare": { title: "How Slipway compares", description: "Slipway next to Azure DevOps and Jira: prices, hosting and what is included, with sources and the date we looked. Also when not to choose us." },

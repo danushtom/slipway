@@ -136,6 +136,34 @@ const scenes = {
       await hand.wait(1700);
     },
   },
+  // The notes of a meeting become items, each with the words that it comes from.
+  notes: {
+    async open(page) {
+      await at("/backlog", "tbody tr")(page);
+      await page.evaluate(() => fetch("/api/orgs/harbour-works/ai", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ on: true, off: [], apps: true }) }));
+      // What was added the last time this was filmed.
+      await page.evaluate(async () => {
+        const items = "/api/orgs/harbour-works/projects/HARB/items";
+        for (const one of (await (await fetch(`${items}?limit=100`)).json()).items) if (/end up in spam|bookings of a season|prices for the winter/.test(one.title)) await fetch(`${items}/${one.number}`, { method: "DELETE" });
+      });
+      await page.reload({ waitUntil: "networkidle2" });
+      await page.waitForSelector("tbody tr");
+      await new Promise((done) => setTimeout(done, 900));
+    },
+    async scene(hand) {
+      await hand.wait(400);
+      await hand.click("buttontext=From notes", { then: 700 });
+      await hand.look("[role=dialog]", { scale: 1.35, ms: 900 });
+      await hand.click("[role=dialog] buttontext=Paste the notes", { then: 400 });
+      await hand.type("Tuesday call:\nJonas looks at why our mails land in spam.\nThe office wants a table of all bookings before March.\nAmara asks them about winter prices.", 9);
+      await hand.click("[role=dialog] buttontext=Find the items", { then: 2300 });
+      await hand.move("[role=dialog] li:nth-child(2) input[maxlength]", { ms: 700 });
+      await hand.wait(1300);
+      await hand.click("[role=dialog] buttontext=Add these 3", { then: 1300 });
+      await hand.look(null, { ms: 900 });
+      await hand.wait(1700);
+    },
+  },
 };
 
 const wanted = process.argv.slice(2);

@@ -28,8 +28,8 @@ rows:
   - topic: Package feeds
     us: npm packages and files, within the storage of your plan
     them: Azure Artifacts, 2 GiB free, then paid by size
-  - topic: AI apps
-    us: MCP server built in, with the access of one person
+  - topic: AI
+    us: Inside pages and as an assistant, off until you turn it on. An MCP server for your own apps
     them: Not part of this comparison
 chooseUs:
   - Your testers need test cases, and $52 a month for each is too much

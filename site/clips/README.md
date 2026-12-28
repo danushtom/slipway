@@ -12,6 +12,9 @@ cd site; node clips/sample.mjs
 npm run clips                  # all of them, or: npm run clips -- board review
 ```
 
+The clip `notes` shows what AI finds. For that, run `node clips/pretend.mjs`, a stand-in for Claude that answers what
+`answers.mjs` holds, and start Slipway with `SLIPWAY_AI_KEY=example` and `SLIPWAY_AI_URL=http://127.0.0.1:4199` too.
+
 The clip `pipeline` also needs a run to look at: connect a runner, and start the pipeline once.
 Each scene changes the data a little. For a second take, start again with a new database name.
 
